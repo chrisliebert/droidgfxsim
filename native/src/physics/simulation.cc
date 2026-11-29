@@ -727,23 +727,134 @@ struct GpuPhysicsBackend {
 						float ground_y = heightmap->getHeightAt(
 								static_cast<float>(center.x()),
 								static_cast<float>(center.z()));
+						float contact_x = static_cast<float>(center.x());
+						float contact_z = static_cast<float>(center.z());
 						for (int sample = 0; sample < 8; ++sample) {
 							const float angle = 6.28318530718f * sample / 8.f;
 							const float x = static_cast<float>(center.x()) +
 									std::cos(angle) * half_x;
 							const float z = static_cast<float>(center.z()) +
 									std::sin(angle) * half_z;
-							ground_y = std::max(ground_y,
-									heightmap->getHeightAt(x, z));
+							const float sample_height =
+									heightmap->getHeightAt(x, z);
+							if (sample_height > ground_y) {
+								ground_y = sample_height;
+								contact_x = x;
+								contact_z = z;
+							}
 						}
-						const float penetration = ground_y -
-								static_cast<float>(aabb_min.y());
-						if (penetration > 0.f) {
-							transform.getOrigin().setY(transform.getOrigin().y() +
-									penetration);
-							if (linear_velocity.y() < 0.f)
-								linear_velocity.setY(-linear_velocity.y() *
-										body->getRestitution());
+						const btScalar sample_x = btMax(btScalar(0.01),
+								btScalar(std::fabs(heightmap->getScaleX())));
+						const btScalar sample_z = btMax(btScalar(0.01),
+								btScalar(std::fabs(heightmap->getScaleZ())));
+						const btScalar slope_x = (heightmap->getHeightAt(
+								contact_x + static_cast<float>(sample_x),
+								contact_z) - heightmap->getHeightAt(
+										contact_x -
+												static_cast<float>(sample_x),
+										contact_z)) /
+								(btScalar(2) * sample_x);
+						const btScalar slope_z = (heightmap->getHeightAt(
+								contact_x, contact_z +
+										static_cast<float>(sample_z)) -
+								heightmap->getHeightAt(contact_x,
+										contact_z -
+												static_cast<float>(sample_z))) /
+								(btScalar(2) * sample_z);
+						const btVector3 normal = btVector3(
+								-slope_x, btScalar(1), -slope_z).normalized();
+						const btScalar penetration = btScalar(ground_y) -
+								aabb_min.y();
+						if (penetration > btScalar(0) &&
+								normal.y() > SIMD_EPSILON) {
+							transform.getOrigin() += normal *
+									(penetration / normal.y());
+
+							const btVector3 contact_offset(
+									btScalar(contact_x) - center.x(),
+									aabb_min.y() - center.y(),
+									btScalar(contact_z) - center.z());
+							const btMatrix3x3 basis = transform.getBasis();
+							const btMatrix3x3 inverse_basis = basis.transpose();
+							const btVector3 inverse_inertia_local =
+									body->getInvInertiaDiagLocal();
+							auto apply_inverse_inertia =
+									[&](const btVector3& torque) {
+										const btVector3 local_torque =
+												inverse_basis * torque;
+										return basis * btVector3(
+												local_torque.x() *
+														inverse_inertia_local.x(),
+												local_torque.y() *
+														inverse_inertia_local.y(),
+												local_torque.z() *
+														inverse_inertia_local.z());
+									};
+							const btScalar inverse_mass = body->getInvMass();
+							const btScalar normal_mass = inverse_mass +
+									normal.dot(apply_inverse_inertia(
+											contact_offset.cross(normal))
+											.cross(contact_offset));
+							const btScalar normal_velocity =
+									(linear_velocity +
+											angular_velocity.cross(
+													contact_offset)).dot(normal);
+							btScalar normal_impulse = btScalar(0);
+							if (normal_velocity < btScalar(0) &&
+									normal_mass > SIMD_EPSILON) {
+								normal_impulse = -(btScalar(1) +
+										body->getRestitution() *
+												terrain_restitution) *
+										normal_velocity / normal_mass;
+								const btVector3 impulse = normal *
+										normal_impulse;
+								linear_velocity += impulse * inverse_mass;
+								angular_velocity += apply_inverse_inertia(
+										contact_offset.cross(impulse));
+							}
+
+							const btVector3 contact_velocity =
+									linear_velocity +
+									angular_velocity.cross(contact_offset);
+							const btVector3 tangent_velocity =
+									contact_velocity - normal *
+											contact_velocity.dot(normal);
+							const btScalar tangent_speed =
+									tangent_velocity.length();
+							if (tangent_speed > SIMD_EPSILON &&
+									normal_mass > SIMD_EPSILON) {
+								const btVector3 tangent_direction =
+										tangent_velocity / tangent_speed;
+								const btScalar tangent_mass = inverse_mass +
+										tangent_direction.dot(
+												apply_inverse_inertia(
+														contact_offset.cross(
+																tangent_direction))
+														.cross(contact_offset));
+								if (tangent_mass > SIMD_EPSILON) {
+									const btScalar support_impulse = btMax(
+											btScalar(0),
+											-world->getGravity().dot(normal) *
+													btScalar(dt) / normal_mass);
+									const btScalar friction = btMax(btScalar(0),
+											btMin(btScalar(10),
+													body->getFriction() *
+															terrain_friction));
+									const btScalar impulse_magnitude = btMin(
+											tangent_speed / tangent_mass,
+											friction * btMax(normal_impulse,
+													support_impulse));
+									const btVector3 friction_impulse =
+											-tangent_direction *
+													impulse_magnitude;
+									linear_velocity += friction_impulse *
+											inverse_mass;
+									angular_velocity +=
+											apply_inverse_inertia(
+													contact_offset.cross(
+															friction_impulse));
+								}
+							}
 						}
 					}
 				}

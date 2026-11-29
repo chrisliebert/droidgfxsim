@@ -1533,6 +1533,82 @@ int runPhysicsTests() {
                             ASSERT_TRUE(cpu_rook_roll_speed > 0.1f);
                             ASSERT_TRUE(gpu_rook_roll_speed >
                                     cpu_rook_roll_speed * 0.5f);
+
+                            auto simulateRookTerrainRoll = [&](bool use_gpu) {
+                                PhysicsTestSimulation sim;
+                                sim.setPhysicsBackend(use_gpu);
+                                auto heightmap =
+                                        std::make_unique<droidgfxsim::HeightmapTerrain>();
+                                heightmap->generateProcedural(
+                                        61, 61, 0.75f, 0.75f, -1.5f, 24.0f);
+                                const float z = 10.0f;
+                                const float terrain_height =
+                                        heightmap->getHeightAt(0.0f, z);
+                                const float slope_z =
+                                        (heightmap->getHeightAt(0.0f, z + 0.1f) -
+                                                heightmap->getHeightAt(
+                                                        0.0f, z - 0.1f)) /
+                                        0.2f;
+                                scenegraph::TransformNode terrain_node;
+                                terrain_node.name = "RookRollTerrain";
+                                ASSERT_TRUE(sim.addTerrainNode(&terrain_node,
+                                        std::move(heightmap)) != nullptr);
+
+                                lower_rook->matrix = glm::mat4(1.0f);
+                                sim.addPhysicsConvexHullNode(lower_rook, 3.0f);
+                                btRigidBody* rolling_rook =
+                                        sim.rigid_bodies["Prop_Rook_00"];
+                                rolling_rook->setRestitution(0.0f);
+                                rolling_rook->setFriction(0.55f);
+                                rolling_rook->setRollingFriction(0.0f);
+                                rolling_rook->setSpinningFriction(0.0f);
+                                rolling_rook->setDamping(0.0f, 0.0f);
+                                btTransform transform;
+                                transform.setIdentity();
+                                transform.setRotation(btQuaternion(
+                                        btVector3(0.0f, 0.0f, 1.0f),
+                                        SIMD_HALF_PI));
+                                btVector3 local_min, local_max;
+                                rolling_rook->getCollisionShape()->getAabb(
+                                        transform, local_min, local_max);
+                                transform.setOrigin(btVector3(0.0f,
+                                        terrain_height - local_min.y() + 0.02f,
+                                        z));
+                                rolling_rook->setWorldTransform(transform);
+                                rolling_rook->getMotionState()
+                                        ->setWorldTransform(transform);
+                                sim.dynamics_world->updateSingleAabb(
+                                        rolling_rook);
+                                rolling_rook->setLinearVelocity(
+                                        btVector3(0.0f, 3.0f * slope_z, 3.0f));
+
+                                sim.step();
+                                if (use_gpu)
+                                    ASSERT_TRUE(sim.isGPUPhysicsActive());
+                                for (int step = 1; step < 31; ++step)
+                                    sim.step();
+                                return btVector3(
+                                        rolling_rook->getLinearVelocity().z(),
+                                        rolling_rook->getAngularVelocity().x(),
+                                        0.0f);
+                            };
+                            const btVector3 cpu_rook_terrain_roll =
+                                    simulateRookTerrainRoll(false);
+                            const btVector3 gpu_rook_terrain_roll =
+                                    simulateRookTerrainRoll(true);
+                            const float cpu_rook_terrain_roll_fraction =
+                                    0.5f * std::fabs(cpu_rook_terrain_roll.y()) /
+                                            std::max(std::fabs(
+                                                    cpu_rook_terrain_roll.x()),
+                                                    0.01f);
+                            const float gpu_rook_terrain_roll_fraction =
+                                    0.5f * std::fabs(gpu_rook_terrain_roll.y()) /
+                                            std::max(std::fabs(
+                                                    gpu_rook_terrain_roll.x()),
+                                                    0.01f);
+                            ASSERT_TRUE(cpu_rook_terrain_roll_fraction > 0.3f);
+                            ASSERT_TRUE(gpu_rook_terrain_roll_fraction >
+                                    cpu_rook_terrain_roll_fraction * 0.5f);
                         }
                         scenegraph::destroy(model_root);
                     }
