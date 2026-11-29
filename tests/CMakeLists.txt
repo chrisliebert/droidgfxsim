@@ -28,6 +28,10 @@ target_link_libraries(unit_tests PRIVATE droidgfxsim_core)
 target_include_directories(unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(unit_tests PRIVATE cxx_std_20)
 
+add_executable(physics_performance_benchmark physics_performance_benchmark.cc)
+target_link_libraries(physics_performance_benchmark PRIVATE droidgfxsim_core)
+target_compile_features(physics_performance_benchmark PRIVATE cxx_std_20)
+
 if(Vulkan_FOUND OR DROIDGFXSIM_HAS_VULKAN)
     target_compile_definitions(unit_tests PRIVATE DROIDGFXSIM_HAS_VULKAN=1)
     if(TARGET Vulkan::Vulkan)

@@ -186,6 +186,14 @@ Run all 10 unit test suites covering math, camera, frustum, scene graph, asset m
 ctest --test-dir build -C Debug --output-on-failure
 ```
 
+For a manual CPU/GPU physics timing comparison, build and run the benchmark
+with an optional body count and measured step count:
+
+```powershell
+cmake --build build --config Release --target physics_performance_benchmark
+.\build\tests\Release\physics_performance_benchmark.exe 500 60
+```
+
 Direct executable run from assets directory:
 ```powershell
 cd app/src/main/assets

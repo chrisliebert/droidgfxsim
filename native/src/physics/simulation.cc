@@ -575,17 +575,16 @@ struct GpuPhysicsBackend {
 			bullet_narrow_phase->setObjectVelocityCpu(linear_velocity,
 					angular_velocity, index);
 		}
-		bullet_narrow_phase->writeAllBodiesToGpu();
+		bullet_narrow_phase->writeBodyStateToGpu(false);
 		const float substep_dt = dt / substep_count;
 		for (int step = 0; step < substep_count; ++step) {
 			bullet_pipeline->stepSimulation(substep_dt);
 		}
-		if (clFinish(queue) != CL_SUCCESS) {
+		if (!bullet_narrow_phase->readbackAllBodiesToCpu()) {
 			cacheBulletFailure(world, heightmap,
 					"OpenCL failed while stepping the Bullet GPU pipeline");
 			return false;
 		}
-		bullet_narrow_phase->readbackAllBodiesToCpu();
 		const b3RigidBodyData* bodies = bullet_narrow_phase->getBodiesCpu();
 		btScalar terrain_friction = btScalar(0.55);
 		btScalar terrain_restitution = btScalar(0.20);
@@ -617,7 +616,11 @@ struct GpuPhysicsBackend {
 					!(body->getCollisionFlags() &
 							btCollisionObject::CF_NO_CONTACT_RESPONSE)) {
 				btCollisionShape* collision_shape = body->getCollisionShape();
-				if (collision_shape->getShapeType() == SPHERE_SHAPE_PROXYTYPE) {
+				if (collision_shape->getShapeType() == SPHERE_SHAPE_PROXYTYPE &&
+						transform.getOrigin().y() -
+								static_cast<btSphereShape*>(collision_shape)
+										->getRadius() <
+								heightmap->getMaxHeight()) {
 					const btScalar radius =
 							static_cast<btSphereShape*>(collision_shape)->getRadius();
 					const btVector3 center = transform.getOrigin();
@@ -711,7 +714,8 @@ struct GpuPhysicsBackend {
 							}
 						}
 					}
-				} else {
+				} else if (collision_shape->getShapeType() !=
+						SPHERE_SHAPE_PROXYTYPE) {
 					btVector3 aabb_min, aabb_max;
 					body->getCollisionShape()->getAabb(transform, aabb_min, aabb_max);
 					if (aabb_min.y() < heightmap->getMaxHeight()) {
