@@ -13,3 +13,4 @@ bin/
 lib/
 artifacts/
 app/src/main/assets/cache/
+cache/
