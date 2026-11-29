@@ -9,6 +9,16 @@
 
 #ifdef DROIDGFXSIM_HAS_BULLET3_OPENCL
 #include "Bullet3OpenCL/Initialize/b3OpenCLUtils.h"
+#include "Bullet3Collision/BroadPhaseCollision/b3DynamicBvhBroadphase.h"
+#include "Bullet3Collision/NarrowPhaseCollision/b3Config.h"
+#include "Bullet3Collision/NarrowPhaseCollision/shared/b3Collidable.h"
+#include "Bullet3Collision/NarrowPhaseCollision/shared/b3RigidBodyData.h"
+#include "Bullet3Common/b3Vector3.h"
+#include "Bullet3OpenCL/BroadphaseCollision/b3GpuSapBroadphase.h"
+#include "Bullet3OpenCL/RigidBody/b3GpuNarrowPhase.h"
+#include "Bullet3OpenCL/RigidBody/b3GpuRigidBodyPipeline.h"
+
+#include <unordered_map>
 
 struct GpuPrimitiveBody {
 	cl_float4 position;
@@ -29,6 +39,24 @@ struct GpuPhysicsBackend {
 	cl_mem output_buffer;
 	cl_kernel step_kernel;
 	std::vector<GpuPrimitiveBody> host_bodies;
+	b3GpuNarrowPhase* bullet_narrow_phase;
+	b3GpuSapBroadphase* bullet_broadphase;
+	b3DynamicBvhBroadphase* bullet_dbvt;
+	b3GpuRigidBodyPipeline* bullet_pipeline;
+	std::vector<btRigidBody*> bullet_bodies;
+	std::vector<const btCollisionShape*> bullet_body_shapes;
+	std::vector<int> bullet_body_indices;
+	const droidgfxsim::HeightmapTerrain* bullet_heightmap;
+	std::vector<const btCollisionObject*> failed_world_objects;
+	std::vector<const btCollisionShape*> failed_world_shapes;
+	std::vector<bool> failed_world_has_forces;
+	const droidgfxsim::HeightmapTerrain* failed_heightmap;
+	int failed_constraint_count;
+	int bullet_body_capacity;
+	bool failure_cached;
+	b3AlignedObjectArray<b3Vector3> terrain_vertices;
+	b3AlignedObjectArray<int> terrain_indices;
+	std::unordered_map<const btCollisionShape*, int> bullet_shape_indices;
 
 	GpuPhysicsBackend()
 		: context(nullptr),
@@ -36,9 +64,19 @@ struct GpuPhysicsBackend {
 		  queue(nullptr),
 		  input_buffer(nullptr),
 		  output_buffer(nullptr),
-		  step_kernel(nullptr) {}
+		  step_kernel(nullptr),
+		  bullet_narrow_phase(nullptr),
+		  bullet_broadphase(nullptr),
+		  bullet_dbvt(nullptr),
+		  bullet_pipeline(nullptr),
+		  bullet_heightmap(nullptr),
+		  failed_heightmap(nullptr),
+		  failed_constraint_count(0),
+		  bullet_body_capacity(0),
+		  failure_cached(false) {}
 
 	~GpuPhysicsBackend() {
+		destroyBulletPipeline();
 		if (step_kernel) clReleaseKernel(step_kernel);
 		if (input_buffer) clReleaseMemObject(input_buffer);
 		if (output_buffer) clReleaseMemObject(output_buffer);
@@ -98,6 +136,622 @@ struct GpuPhysicsBackend {
 				context, device, kernel_source, "stepPrimitive", &error, program);
 		clReleaseProgram(program);
 		return step_kernel && error == CL_SUCCESS;
+	}
+
+	void destroyBulletPipeline() {
+		delete bullet_pipeline;
+		bullet_pipeline = nullptr;
+		delete bullet_dbvt;
+		bullet_dbvt = nullptr;
+		delete bullet_broadphase;
+		bullet_broadphase = nullptr;
+		delete bullet_narrow_phase;
+		bullet_narrow_phase = nullptr;
+		bullet_bodies.clear();
+		bullet_body_shapes.clear();
+		bullet_body_indices.clear();
+		bullet_heightmap = nullptr;
+		bullet_body_capacity = 0;
+		bullet_shape_indices.clear();
+		terrain_vertices.clear();
+		terrain_indices.clear();
+	}
+
+	void clearBulletFailure() {
+		failed_world_objects.clear();
+		failed_world_shapes.clear();
+		failed_world_has_forces.clear();
+		failed_heightmap = nullptr;
+		failed_constraint_count = 0;
+		failure_cached = false;
+	}
+
+	bool failedWorldMatches(btDiscreteDynamicsWorld* world,
+			const droidgfxsim::HeightmapTerrain* heightmap) const {
+		if (!failure_cached || !world || failed_heightmap != heightmap ||
+				failed_constraint_count != world->getNumConstraints() ||
+				static_cast<int>(failed_world_objects.size()) >
+						world->getNumCollisionObjects()) return false;
+		for (int i = 0; i < static_cast<int>(failed_world_objects.size()); ++i) {
+			btCollisionObject* object = world->getCollisionObjectArray()[i];
+			const btRigidBody* body = btRigidBody::upcast(object);
+			const bool has_forces = body &&
+					(body->getTotalForce().length2() != 0.f ||
+							body->getTotalTorque().length2() != 0.f);
+			if (failed_world_objects[i] != object ||
+					failed_world_shapes[i] != object->getCollisionShape() ||
+					failed_world_has_forces[i] != has_forces) return false;
+		}
+		return true;
+	}
+
+	const char* unsupportedBulletBodyReason(const btRigidBody* body,
+			const btVector3& world_gravity) const {
+		if (!body || !body->getCollisionShape())
+			return "world contains a non-rigid or shapeless collision object";
+		if (body->isKinematicObject())
+			return "kinematic bodies are not supported";
+		if ((body->getCollisionFlags() &
+				btCollisionObject::CF_NO_CONTACT_RESPONSE) != 0)
+			return "no-contact-response bodies are not supported";
+		if (body->getInvMass() > 0.f) {
+			if ((body->getLinearFactor() - btVector3(1, 1, 1)).length2() > 1e-8f ||
+					(body->getAngularFactor() - btVector3(1, 1, 1)).length2() > 1e-8f)
+				return "dynamic body axis factors are not supported";
+			if ((body->getGravity() - world_gravity).length2() > 1e-8f)
+				return "per-body gravity is not supported";
+			if (body->getTotalForce().length2() != 0.f ||
+					body->getTotalTorque().length2() != 0.f)
+				return "pending body forces require a CPU step";
+		}
+		return nullptr;
+	}
+
+	bool registerBulletBody(btDiscreteDynamicsWorld* world,
+			const droidgfxsim::HeightmapTerrain* heightmap, int world_index,
+			const char*& failure_reason) {
+		btRigidBody* body = btRigidBody::upcast(
+				world->getCollisionObjectArray()[world_index]);
+		failure_reason = unsupportedBulletBodyReason(body, world->getGravity());
+		if (failure_reason) return false;
+
+		const int shape_index = registerBulletShape(body->getCollisionShape(),
+				heightmap);
+		if (shape_index < 0) {
+			failure_reason = "collision shape is unsupported by Bullet GPU";
+			return false;
+		}
+		const btTransform& transform = body->getWorldTransform();
+		const btVector3& origin = transform.getOrigin();
+		const btQuaternion& rotation = transform.getRotation();
+		float position[4] = {origin.x(), origin.y(), origin.z(), 0.f};
+		float orientation[4] = {rotation.x(), rotation.y(),
+				rotation.z(), rotation.w()};
+		const float mass = body->getInvMass() > 0.f
+				? 1.f / body->getInvMass() : 0.f;
+		const int body_index = bullet_pipeline->registerPhysicsInstance(mass,
+				position, orientation, shape_index, world_index, false);
+		if (body_index < 0) {
+			failure_reason = "Bullet GPU pipeline could not register a rigid body";
+			return false;
+		}
+		b3RigidBodyData& gpu_body = const_cast<b3RigidBodyData&>(
+				bullet_narrow_phase->getBodiesCpu()[body_index]);
+		gpu_body.m_frictionCoeff = body->getFriction();
+		gpu_body.m_restituitionCoeff = body->getRestitution();
+		const btVector3& linear = body->getLinearVelocity();
+		const btVector3& angular = body->getAngularVelocity();
+		float linear_velocity[4] = {linear.x(), linear.y(), linear.z(), 0.f};
+		float angular_velocity[4] = {angular.x(), angular.y(), angular.z(), 0.f};
+		bullet_narrow_phase->setObjectVelocityCpu(linear_velocity,
+				angular_velocity, body_index);
+		bullet_bodies.push_back(body);
+		bullet_body_shapes.push_back(body->getCollisionShape());
+		bullet_body_indices.push_back(body_index);
+		return true;
+	}
+
+	void cacheBulletFailure(btDiscreteDynamicsWorld* world,
+			const droidgfxsim::HeightmapTerrain* heightmap,
+			const char* reason) {
+		clearBulletFailure();
+		if (world) {
+			failure_cached = true;
+			failed_heightmap = heightmap;
+			failed_constraint_count = world->getNumConstraints();
+			for (int i = 0; i < world->getNumCollisionObjects(); ++i) {
+				btCollisionObject* object = world->getCollisionObjectArray()[i];
+				const btRigidBody* body = btRigidBody::upcast(object);
+				failed_world_objects.push_back(object);
+				failed_world_shapes.push_back(object->getCollisionShape());
+				failed_world_has_forces.push_back(body &&
+						(body->getTotalForce().length2() != 0.f ||
+								body->getTotalTorque().length2() != 0.f));
+			}
+		}
+		LOGI("Bullet GPU physics falling back to CPU: %s",
+				reason ? reason : "unsupported world");
+	}
+
+	int registerConvexPoints(const std::vector<float>& points,
+			const btVector3& scaling) {
+		if (points.size() < 9 || points.size() % 3 != 0) return -1;
+		const float shape_scaling[4] = {
+			static_cast<float>(scaling.x()),
+			static_cast<float>(scaling.y()),
+			static_cast<float>(scaling.z()), 1.f};
+		return bullet_narrow_phase->registerConvexHullShape(points.data(),
+				3 * sizeof(float), static_cast<int>(points.size() / 3),
+				shape_scaling);
+	}
+
+	int registerBulletShape(const btCollisionShape* shape,
+			const droidgfxsim::HeightmapTerrain* heightmap) {
+		auto found = bullet_shape_indices.find(shape);
+		if (found != bullet_shape_indices.end()) return found->second;
+		if (!shape) return -1;
+
+		int collidable = -1;
+		switch (shape->getShapeType()) {
+			case SPHERE_SHAPE_PROXYTYPE:
+				collidable = bullet_narrow_phase->registerSphereShape(
+						static_cast<const btSphereShape*>(shape)->getRadius());
+				break;
+			case BOX_SHAPE_PROXYTYPE: {
+				const btVector3 half =
+						static_cast<const btBoxShape*>(shape)->getHalfExtentsWithMargin();
+				std::vector<float> points;
+				points.reserve(24);
+				for (int x = -1; x <= 1; x += 2)
+					for (int y = -1; y <= 1; y += 2)
+						for (int z = -1; z <= 1; z += 2) {
+							points.push_back(x * static_cast<float>(half.x()));
+							points.push_back(y * static_cast<float>(half.y()));
+							points.push_back(z * static_cast<float>(half.z()));
+						}
+				collidable = registerConvexPoints(points, btVector3(1, 1, 1));
+				break;
+			}
+			case CYLINDER_SHAPE_PROXYTYPE: {
+				const btCylinderShape* cylinder =
+						static_cast<const btCylinderShape*>(shape);
+				const btVector3 half = cylinder->getHalfExtentsWithMargin();
+				const int axis = cylinder->getUpAxis();
+				std::vector<float> points;
+				const int u = (axis + 1) % 3;
+				const int v = (axis + 2) % 3;
+				for (int cap = -1; cap <= 1; cap += 2)
+					for (int i = 0; i < 24; ++i) {
+						const float angle = 6.28318530718f * i / 24.f;
+						float p[3] = {0.f, 0.f, 0.f};
+						p[axis] = cap * static_cast<float>(half[axis]);
+						p[u] = std::cos(angle) * static_cast<float>(half[u]);
+						p[v] = std::sin(angle) * static_cast<float>(half[v]);
+						points.insert(points.end(), p, p + 3);
+					}
+				collidable = registerConvexPoints(points, btVector3(1, 1, 1));
+				break;
+			}
+			case CAPSULE_SHAPE_PROXYTYPE: {
+				const btCapsuleShape* capsule =
+						static_cast<const btCapsuleShape*>(shape);
+				const int axis = capsule->getUpAxis();
+				const int u = (axis + 1) % 3;
+				const int v = (axis + 2) % 3;
+				const float radius = static_cast<float>(capsule->getRadius());
+				const float half_height =
+						static_cast<float>(capsule->getHalfHeight());
+				std::vector<float> points;
+				for (int cap = -1; cap <= 1; cap += 2)
+					for (int ring = 0; ring <= 4; ++ring)
+						for (int i = 0; i < 16; ++i) {
+							const float angle = 6.28318530718f * i / 16.f;
+							const float phi = 1.57079632679f * ring / 4.f;
+							float p[3] = {0.f, 0.f, 0.f};
+							p[axis] = cap * (half_height + radius * std::sin(phi));
+							p[u] = radius * std::cos(phi) * std::cos(angle);
+							p[v] = radius * std::cos(phi) * std::sin(angle);
+							points.insert(points.end(), p, p + 3);
+						}
+				collidable = registerConvexPoints(points, btVector3(1, 1, 1));
+				break;
+			}
+			case CONVEX_HULL_SHAPE_PROXYTYPE: {
+				const btConvexHullShape* hull =
+						static_cast<const btConvexHullShape*>(shape);
+				std::vector<float> points;
+				points.reserve(static_cast<size_t>(hull->getNumPoints()) * 3);
+				const btVector3* vertices = hull->getUnscaledPoints();
+				for (int i = 0; i < hull->getNumPoints(); ++i) {
+					points.push_back(static_cast<float>(vertices[i].x()));
+					points.push_back(static_cast<float>(vertices[i].y()));
+					points.push_back(static_cast<float>(vertices[i].z()));
+				}
+				collidable = registerConvexPoints(points, hull->getLocalScaling());
+				break;
+			}
+			case COMPOUND_SHAPE_PROXYTYPE: {
+				const btCompoundShape* compound =
+						static_cast<const btCompoundShape*>(shape);
+				b3AlignedObjectArray<b3GpuChildShape> children;
+				for (int i = 0; i < compound->getNumChildShapes(); ++i) {
+					const btTransform& transform = compound->getChildTransform(i);
+					int child_index = registerBulletShape(
+							compound->getChildShape(i), heightmap);
+					if (child_index < 0) return -1;
+					b3GpuChildShape child = {};
+					child.m_shapeIndex = child_index;
+					const btVector3& origin = transform.getOrigin();
+					const btQuaternion& rotation = transform.getRotation();
+					child.m_childPosition.setValue(origin.x(), origin.y(),
+							origin.z());
+					child.m_childOrientation.setValue(rotation.x(), rotation.y(),
+							rotation.z(), rotation.w());
+					children.push_back(child);
+				}
+				collidable = bullet_narrow_phase->registerCompoundShape(&children);
+				break;
+			}
+			case TERRAIN_SHAPE_PROXYTYPE: {
+				if (!heightmap) return -1;
+				const int width = heightmap->getWidth();
+				const int length = heightmap->getLength();
+				const float origin_y = 0.5f * (heightmap->getMinHeight() +
+						heightmap->getMaxHeight());
+				const float half_width = 0.5f * (width - 1);
+				const float half_length = 0.5f * (length - 1);
+				terrain_vertices.reserve(width * length);
+				for (int z = 0; z < length; ++z)
+					for (int x = 0; x < width; ++x)
+						terrain_vertices.push_back(b3MakeVector3(
+								(-half_width + x) * heightmap->getScaleX(),
+								heightmap->getGridHeight(x, z) - origin_y,
+								(-half_length + z) * heightmap->getScaleZ()));
+				terrain_indices.reserve((width - 1) * (length - 1) * 6);
+				for (int z = 0; z < length - 1; ++z)
+					for (int x = 0; x < width - 1; ++x) {
+						const int i00 = z * width + x;
+						const int i10 = i00 + 1;
+						const int i01 = i00 + width;
+						const int i11 = i01 + 1;
+						terrain_indices.push_back(i00);
+						terrain_indices.push_back(i01);
+						terrain_indices.push_back(i10);
+						terrain_indices.push_back(i10);
+						terrain_indices.push_back(i01);
+						terrain_indices.push_back(i11);
+					}
+				const float terrain_scaling[3] = {1.f, 1.f, 1.f};
+				collidable = bullet_narrow_phase->registerConcaveMesh(
+						&terrain_vertices, &terrain_indices, terrain_scaling);
+				break;
+			}
+			default:
+				return -1;
+		}
+		if (collidable >= 0) bullet_shape_indices.insert({shape, collidable});
+		return collidable;
+	}
+
+	bool matchesBulletWorldPrefix(btDiscreteDynamicsWorld* world,
+			const droidgfxsim::HeightmapTerrain* heightmap) const {
+		if (!bullet_pipeline || !world || world->getNumConstraints() != 0 ||
+				world->getNumCollisionObjects() <
+						static_cast<int>(bullet_bodies.size()) ||
+				world->getNumCollisionObjects() > bullet_body_capacity ||
+				bullet_heightmap != heightmap) return false;
+		for (int i = 0; i < world->getNumCollisionObjects(); ++i) {
+			btRigidBody* body = btRigidBody::upcast(
+					world->getCollisionObjectArray()[i]);
+			if (unsupportedBulletBodyReason(body, world->getGravity()))
+				return false;
+			if (i < static_cast<int>(bullet_bodies.size()) &&
+					(bullet_bodies[i] != body ||
+							bullet_body_shapes[i] != body->getCollisionShape()))
+				return false;
+		}
+		return true;
+	}
+
+	bool matchesBulletWorld(btDiscreteDynamicsWorld* world,
+			const droidgfxsim::HeightmapTerrain* heightmap) const {
+		return matchesBulletWorldPrefix(world, heightmap) &&
+				world->getNumCollisionObjects() ==
+						static_cast<int>(bullet_bodies.size());
+	}
+
+	bool prepareBulletPipeline(btDiscreteDynamicsWorld* world,
+			const droidgfxsim::HeightmapTerrain* heightmap) {
+		if (bullet_pipeline) {
+			if (matchesBulletWorld(world, heightmap)) return true;
+			if (matchesBulletWorldPrefix(world, heightmap)) {
+				const int old_body_count = static_cast<int>(bullet_bodies.size());
+				const int body_count = world->getNumCollisionObjects();
+				for (int i = old_body_count; i < body_count; ++i) {
+					const char* failure_reason = nullptr;
+					if (!registerBulletBody(world, heightmap, i,
+								failure_reason)) {
+						cacheBulletFailure(world, heightmap, failure_reason);
+						destroyBulletPipeline();
+						return false;
+					}
+				}
+				bullet_pipeline->writeAllInstancesToGpu();
+				bullet_narrow_phase->writeAllBodiesToGpu();
+				bullet_broadphase->writeAabbsToGpu();
+				return true;
+			}
+			destroyBulletPipeline();
+			clearBulletFailure();
+		}
+		if (failedWorldMatches(world, heightmap)) return false;
+		clearBulletFailure();
+		if (!world || world->getNumCollisionObjects() < 1) {
+			cacheBulletFailure(world, heightmap, "world has no collision objects");
+			return false;
+		}
+		if (world->getNumConstraints() != 0) {
+			cacheBulletFailure(world, heightmap,
+					"Bullet GPU pipeline does not support constraints");
+			return false;
+		}
+
+		const int body_count = world->getNumCollisionObjects();
+		b3Config config;
+		config.m_maxConvexBodies = std::max(128, body_count + 64);
+		config.m_maxConvexShapes = std::max(1024, body_count * 2);
+		config.m_maxFacesPerShape = 64;
+		config.m_maxBroadphasePairs = std::max(2048,
+				config.m_maxConvexBodies * 32);
+		config.m_maxContactCapacity = config.m_maxBroadphasePairs;
+		config.m_compoundPairCapacity = 65536;
+		config.m_maxCompoundChildShapes = 8192;
+		bullet_body_capacity = config.m_maxConvexBodies;
+
+		bullet_narrow_phase = new b3GpuNarrowPhase(context, device, queue, config);
+		bullet_broadphase = new b3GpuSapBroadphase(context, device, queue);
+		bullet_dbvt = new b3DynamicBvhBroadphase(config.m_maxConvexBodies);
+		bullet_pipeline = new b3GpuRigidBodyPipeline(context, device, queue,
+				bullet_narrow_phase, bullet_broadphase, bullet_dbvt, config);
+		const btVector3& gravity = world->getGravity();
+		const float gravity_values[4] = {gravity.x(), gravity.y(), gravity.z(), 0.f};
+		bullet_pipeline->setGravity(gravity_values);
+
+		for (int i = 0; i < body_count; ++i) {
+			const char* failure_reason = nullptr;
+			if (!registerBulletBody(world, heightmap, i, failure_reason)) {
+				cacheBulletFailure(world, heightmap, failure_reason);
+				destroyBulletPipeline();
+				return false;
+			}
+		}
+		bullet_pipeline->writeAllInstancesToGpu();
+		bullet_narrow_phase->writeAllBodiesToGpu();
+		bullet_broadphase->writeAabbsToGpu();
+		bullet_heightmap = heightmap;
+		return true;
+	}
+
+	bool stepBulletPipeline(btDiscreteDynamicsWorld* world,
+			const droidgfxsim::HeightmapTerrain* heightmap, float dt) {
+		if (!prepareBulletPipeline(world, heightmap)) return false;
+		const int max_ccd_substeps = 64;
+		int substep_count = 1;
+		const btScalar gravity_magnitude = world->getGravity().length();
+		for (btRigidBody* body : bullet_bodies) {
+			if (body->getInvMass() <= 0.f) continue;
+			const btScalar ccd_threshold = body->getCcdMotionThreshold();
+			if (ccd_threshold <= 0.f) continue;
+			const btScalar predicted_motion =
+					(body->getLinearVelocity().length() +
+							gravity_magnitude * dt) * dt;
+			if (predicted_motion <= ccd_threshold) continue;
+			if (predicted_motion > ccd_threshold * max_ccd_substeps) {
+				cacheBulletFailure(world, heightmap,
+						"CCD motion exceeds the GPU substep limit");
+				return false;
+			}
+			substep_count = std::max(substep_count,
+					static_cast<int>(std::ceil(static_cast<double>(
+							predicted_motion / ccd_threshold))));
+		}
+		for (size_t i = 0; i < bullet_bodies.size(); ++i) {
+			btRigidBody* body = bullet_bodies[i];
+			const btTransform& transform = body->getWorldTransform();
+			const btVector3& origin = transform.getOrigin();
+			const btQuaternion& rotation = transform.getRotation();
+			float position[4] = {origin.x(), origin.y(), origin.z(), 0.f};
+			float orientation[4] = {rotation.x(), rotation.y(),
+					rotation.z(), rotation.w()};
+			const btVector3 linear = body->getLinearVelocity() *
+					std::pow(1.f - body->getLinearDamping(), dt);
+			const btVector3 angular = body->getAngularVelocity() *
+					std::pow(1.f - body->getAngularDamping(), dt);
+			float linear_velocity[4] = {linear.x(), linear.y(), linear.z(), 0.f};
+			float angular_velocity[4] = {angular.x(), angular.y(), angular.z(), 0.f};
+			const int index = bullet_body_indices[i];
+			bullet_narrow_phase->setObjectTransformCpu(
+					position, orientation, index);
+			bullet_narrow_phase->setObjectVelocityCpu(linear_velocity,
+					angular_velocity, index);
+		}
+		bullet_narrow_phase->writeAllBodiesToGpu();
+		const float substep_dt = dt / substep_count;
+		for (int step = 0; step < substep_count; ++step) {
+			bullet_pipeline->stepSimulation(substep_dt);
+		}
+		if (clFinish(queue) != CL_SUCCESS) {
+			cacheBulletFailure(world, heightmap,
+					"OpenCL failed while stepping the Bullet GPU pipeline");
+			return false;
+		}
+		bullet_narrow_phase->readbackAllBodiesToCpu();
+		const b3RigidBodyData* bodies = bullet_narrow_phase->getBodiesCpu();
+		btScalar terrain_friction = btScalar(0.55);
+		btScalar terrain_restitution = btScalar(0.20);
+		for (int i = 0; i < world->getNumCollisionObjects(); ++i) {
+			btRigidBody* terrain_body = btRigidBody::upcast(
+					world->getCollisionObjectArray()[i]);
+			if (terrain_body && terrain_body->getCollisionShape() &&
+					terrain_body->getCollisionShape()->getShapeType() ==
+							TERRAIN_SHAPE_PROXYTYPE) {
+				terrain_friction = terrain_body->getFriction();
+				terrain_restitution = terrain_body->getRestitution();
+				break;
+			}
+		}
+		for (size_t i = 0; i < bullet_bodies.size(); ++i) {
+			const int index = bullet_body_indices[i];
+			const b3RigidBodyData& gpu_body = bodies[index];
+			btTransform transform;
+			transform.setOrigin(btVector3(gpu_body.m_pos.x, gpu_body.m_pos.y,
+					gpu_body.m_pos.z));
+			transform.setRotation(btQuaternion(gpu_body.m_quat.x,
+					gpu_body.m_quat.y, gpu_body.m_quat.z, gpu_body.m_quat.w));
+			btRigidBody* body = bullet_bodies[i];
+			btVector3 linear_velocity(gpu_body.m_linVel.x,
+					gpu_body.m_linVel.y, gpu_body.m_linVel.z);
+			btVector3 angular_velocity(gpu_body.m_angVel.x,
+					gpu_body.m_angVel.y, gpu_body.m_angVel.z);
+			if (heightmap && body->getInvMass() > 0.f &&
+					!(body->getCollisionFlags() &
+							btCollisionObject::CF_NO_CONTACT_RESPONSE)) {
+				btCollisionShape* collision_shape = body->getCollisionShape();
+				if (collision_shape->getShapeType() == SPHERE_SHAPE_PROXYTYPE) {
+					const btScalar radius =
+							static_cast<btSphereShape*>(collision_shape)->getRadius();
+					const btVector3 center = transform.getOrigin();
+					const btScalar sample_x = btMax(
+							btScalar(0.01), btScalar(std::fabs(heightmap->getScaleX())));
+					const btScalar sample_z = btMax(
+							btScalar(0.01), btScalar(std::fabs(heightmap->getScaleZ())));
+					const btScalar slope_x = (heightmap->getHeightAt(
+							static_cast<float>(center.x() + sample_x),
+							static_cast<float>(center.z())) -
+							heightmap->getHeightAt(
+									static_cast<float>(center.x() - sample_x),
+									static_cast<float>(center.z()))) /
+							(btScalar(2) * sample_x);
+					const btScalar slope_z = (heightmap->getHeightAt(
+							static_cast<float>(center.x()),
+							static_cast<float>(center.z() + sample_z)) -
+							heightmap->getHeightAt(
+									static_cast<float>(center.x()),
+									static_cast<float>(center.z() - sample_z))) /
+							(btScalar(2) * sample_z);
+					const btVector3 normal = btVector3(
+							-slope_x, btScalar(1), -slope_z).normalized();
+					btScalar ground_y = heightmap->getHeightAt(
+							static_cast<float>(center.x()),
+							static_cast<float>(center.z()));
+					for (int sample = 0; sample < 8; ++sample) {
+						const btScalar angle =
+								btScalar(6.28318530718f * sample / 8.f);
+						ground_y = btMax(ground_y, heightmap->getHeightAt(
+								static_cast<float>(center.x() +
+										btCos(angle) * radius),
+								static_cast<float>(center.z() +
+										btSin(angle) * radius)));
+					}
+					const btScalar penetration =
+							(ground_y + radius - center.y()) / normal.y();
+					if (penetration > btScalar(0)) {
+						transform.getOrigin() += normal * penetration;
+
+						const btVector3 contact_offset = -normal * radius;
+						const btScalar inverse_mass = body->getInvMass();
+						const btScalar inverse_inertia =
+								body->getInvInertiaDiagLocal().x();
+						const btScalar normal_velocity =
+								linear_velocity.dot(normal);
+						const btScalar normal_mass =
+								inverse_mass + inverse_inertia *
+										(contact_offset.cross(normal)).length2();
+						btScalar normal_impulse = btScalar(0);
+						if (normal_velocity < btScalar(0) &&
+								normal_mass > SIMD_EPSILON) {
+							normal_impulse = -(btScalar(1) +
+									body->getRestitution() *
+									terrain_restitution) * normal_velocity /
+									normal_mass;
+							linear_velocity += normal * (normal_impulse *
+									inverse_mass);
+						}
+
+						const btVector3 contact_velocity = linear_velocity +
+								angular_velocity.cross(contact_offset);
+						const btVector3 tangent_velocity = contact_velocity -
+								normal * contact_velocity.dot(normal);
+						const btScalar tangent_speed = tangent_velocity.length();
+						if (tangent_speed > SIMD_EPSILON) {
+							const btVector3 tangent_direction =
+									tangent_velocity / tangent_speed;
+							const btScalar tangent_mass = inverse_mass +
+									inverse_inertia *
+											(contact_offset.cross(
+													tangent_direction).length2());
+							if (tangent_mass > SIMD_EPSILON) {
+								// The GPU readback already includes gravity support;
+								// estimate its impulse to bound corrective friction.
+								const btScalar support_impulse = btMax(btScalar(0),
+										-world->getGravity().dot(normal) *
+												(btScalar(dt) / normal_mass));
+								const btScalar friction = btMax(btScalar(0),
+										btMin(btScalar(10), body->getFriction() *
+												terrain_friction));
+								const btScalar impulse_magnitude = btMin(
+										tangent_speed / tangent_mass,
+										friction * btMax(normal_impulse,
+												support_impulse));
+								const btVector3 friction_impulse =
+										-tangent_direction * impulse_magnitude;
+								linear_velocity += friction_impulse * inverse_mass;
+								angular_velocity += contact_offset.cross(
+										friction_impulse) * inverse_inertia;
+							}
+						}
+					}
+				} else {
+					btVector3 aabb_min, aabb_max;
+					body->getCollisionShape()->getAabb(transform, aabb_min, aabb_max);
+					if (aabb_min.y() < heightmap->getMaxHeight()) {
+						const btVector3 center = transform.getOrigin();
+						const float half_x = static_cast<float>(
+								(aabb_max.x() - aabb_min.x()) * 0.5f);
+						const float half_z = static_cast<float>(
+								(aabb_max.z() - aabb_min.z()) * 0.5f);
+						float ground_y = heightmap->getHeightAt(
+								static_cast<float>(center.x()),
+								static_cast<float>(center.z()));
+						for (int sample = 0; sample < 8; ++sample) {
+							const float angle = 6.28318530718f * sample / 8.f;
+							const float x = static_cast<float>(center.x()) +
+									std::cos(angle) * half_x;
+							const float z = static_cast<float>(center.z()) +
+									std::sin(angle) * half_z;
+							ground_y = std::max(ground_y,
+									heightmap->getHeightAt(x, z));
+						}
+						const float penetration = ground_y -
+								static_cast<float>(aabb_min.y());
+						if (penetration > 0.f) {
+							transform.getOrigin().setY(transform.getOrigin().y() +
+									penetration);
+							if (linear_velocity.y() < 0.f)
+								linear_velocity.setY(-linear_velocity.y() *
+										body->getRestitution());
+						}
+					}
+				}
+			}
+			body->setWorldTransform(transform);
+			if (body->getMotionState())
+				body->getMotionState()->setWorldTransform(transform);
+			body->setLinearVelocity(linear_velocity);
+			body->setAngularVelocity(angular_velocity);
+			world->updateSingleAabb(body);
+		}
+		return true;
 	}
 
 	bool supportsWorld(btDiscreteDynamicsWorld* world,
@@ -793,9 +1447,13 @@ float Simulation::getTerrainHeightAt(float x, float z) const {
 }
 
 void Simulation::setBackend(PhysicsBackend backend) noexcept {
-	selected_backend = backend == PhysicsBackend::GPU && !gpu_available
-			? PhysicsBackend::CPU
-			: backend;
+	const PhysicsBackend next_backend = backend == PhysicsBackend::GPU &&
+			!gpu_available ? PhysicsBackend::CPU : backend;
+	if (selected_backend != next_backend && gpu_backend) {
+		gpu_backend->destroyBulletPipeline();
+		gpu_backend->clearBulletFailure();
+	}
+	selected_backend = next_backend;
 }
 
 PhysicsBackend Simulation::getBackend() const noexcept {
@@ -818,6 +1476,8 @@ bool Simulation::isGPUPhysicsActive() const noexcept {
 	if (selected_backend != PhysicsBackend::GPU || !gpu_available ||
 			!gpu_backend || !gpu_backend->step_kernel) return false;
 #ifdef DROIDGFXSIM_HAS_BULLET3_OPENCL
+	if (gpu_backend->matchesBulletWorld(dynamics_world, terrain.get()))
+		return true;
 	btRigidBody* body = nullptr;
 	GpuPrimitiveBody gpu_body;
 	return gpu_backend->supportsWorld(dynamics_world, terrain.get(), body, gpu_body);
@@ -830,6 +1490,9 @@ void Simulation::step() {
 #ifdef DROIDGFXSIM_HAS_BULLET3_OPENCL
 	if (selected_backend == PhysicsBackend::GPU && gpu_available &&
 			gpu_backend && gpu_backend->step_kernel) {
+		if (gpu_backend->stepBulletPipeline(dynamics_world, terrain.get(),
+					1.f / 60.f)) return;
+		gpu_backend->destroyBulletPipeline();
 		if (gpu_backend->step(dynamics_world, terrain.get(), 1.f / 60.f)) return;
 	}
 #endif

@@ -319,7 +319,11 @@ static void renderImGuiWidgets(double frame_time, bool& reset_vk_cache) {
 	ImGui::Separator();
 	ImGui::TextUnformatted("Physics Backend");
 	if (application->simulation) {
-		static int physics_backend_selection = 0;
+		static int physics_backend_selection = -1;
+		if (physics_backend_selection < 0) {
+			physics_backend_selection = application->simulation->getBackend() ==
+					PhysicsBackend::GPU ? 1 : 0;
+		}
 		const bool gpu_available = physicsGpuAvailable(application->simulation);
 
 		if (ImGui::RadioButton("CPU", physics_backend_selection == 0)) {
@@ -416,11 +420,13 @@ int main(int argc, char** argv) {
 	bool force_gl2 = false;
 	bool force_gl3 = false;
 	bool force_vulkan = false;
+	bool force_gpu_physics = false;
 
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--gl2") == 0) force_gl2 = true;
 		if (strcmp(argv[i], "--gl3") == 0) force_gl3 = true;
 		if (strcmp(argv[i], "--vulkan") == 0) force_vulkan = true;
+		if (strcmp(argv[i], "--gpu-physics") == 0) force_gpu_physics = true;
 		if (strcmp(argv[i], "--headless") == 0) headless = true;
 	}
 
@@ -478,6 +484,12 @@ int main(int argc, char** argv) {
 					}
 					application = new Application();
 					assert(application);
+					if (force_gpu_physics && application->simulation) {
+						application->simulation->setPhysicsBackend(true);
+						if (!application->simulation->isGPUPhysicsAvailable()) {
+							LOGI("[WARNING] --gpu-physics requested, but no GPU physics device is available; using CPU.");
+						}
+					}
 
 					if (using_vulkan) {
 #if defined(DROIDGFXSIM_ENABLE_VULKAN)

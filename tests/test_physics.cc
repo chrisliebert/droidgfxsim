@@ -3,8 +3,11 @@
 #include "physics/terrain.h"
 #include "common/asset_manager.hpp"
 #include "application/application.h"
+#include "graphics/wavefront_factory.h"
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <vector>
@@ -1166,6 +1169,7 @@ int runPhysicsTests() {
                 terrain_node.name = "GpuTerrain";
                 auto heightfield = std::make_unique<droidgfxsim::HeightmapTerrain>();
                 heightfield->generateProcedural(61, 61, 0.75f, 0.75f, -1.5f, 24.0f);
+                droidgfxsim::HeightmapTerrain* terrain_heightmap = heightfield.get();
                 const float terrain_z = -18.0f;
                 const float ground_height = heightfield->getHeightAt(0.0f, terrain_z);
                 ASSERT_TRUE(ground_height > 1.0f);
@@ -1181,7 +1185,11 @@ int runPhysicsTests() {
                 for (int step = 0; step < 240; ++step) sim.step();
                 btTransform transform;
                 sim.rigid_bodies["GpuTerrainSphere"]->getMotionState()->getWorldTransform(transform);
-                ASSERT_TRUE(transform.getOrigin().y() >= ground_height + 0.5f - 0.05f);
+                const float final_ground_height = terrain_heightmap->getHeightAt(
+                        static_cast<float>(transform.getOrigin().x()),
+                        static_cast<float>(transform.getOrigin().z()));
+                ASSERT_TRUE(transform.getOrigin().y() >=
+                        final_ground_height + 0.5f - 0.05f);
             }
             {
                 PhysicsTestSimulation sim;
@@ -1228,6 +1236,307 @@ int runPhysicsTests() {
                 btTransform transform;
                 motion_state->getWorldTransform(transform);
                 ASSERT_TRUE(transform.getOrigin().y() < 10.0f);
+            }
+            {
+                PhysicsTestSimulation sim;
+                sim.setPhysicsBackend(true);
+                scenegraph::TransformNode lower_node;
+                lower_node.name = "GpuStackLower";
+                lower_node.matrix = glm::translate(glm::mat4(1.0f),
+                        glm::vec3(0.0f, 4.0f, 0.0f));
+                sim.addPhysicsSphereNode(&lower_node, 1.0f, 0.5f);
+                scenegraph::TransformNode upper_node;
+                upper_node.name = "GpuStackUpper";
+                upper_node.matrix = glm::translate(glm::mat4(1.0f),
+                        glm::vec3(0.0f, 6.0f, 0.0f));
+                sim.addPhysicsSphereNode(&upper_node, 1.0f, 0.5f);
+
+                sim.step();
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+                for (int step = 0; step < 120; ++step) sim.step();
+                btTransform lower_transform;
+                btTransform upper_transform;
+                sim.rigid_bodies["GpuStackLower"]->getMotionState()
+                        ->getWorldTransform(lower_transform);
+                sim.rigid_bodies["GpuStackUpper"]->getMotionState()
+                        ->getWorldTransform(upper_transform);
+                ASSERT_TRUE(lower_transform.getOrigin().y() < 4.0f);
+                ASSERT_TRUE(upper_transform.getOrigin().y() < 6.0f);
+                ASSERT_TRUE(upper_transform.getOrigin().y() -
+                        lower_transform.getOrigin().y() >= 0.9f);
+
+                scenegraph::TransformNode added_node;
+                added_node.name = "GpuStackAdded";
+                added_node.matrix = glm::translate(glm::mat4(1.0f),
+                        glm::vec3(3.0f, 8.0f, 0.0f));
+                sim.addPhysicsSphereNode(&added_node, 1.0f, 0.5f);
+                ASSERT_FALSE(sim.isGPUPhysicsActive());
+                sim.step();
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+            }
+            {
+                auto simulateSphereRoll = [&](bool use_gpu) {
+                    PhysicsTestSimulation sim;
+                    sim.setPhysicsBackend(use_gpu);
+                    scenegraph::TransformNode floor_node;
+                    floor_node.name = "SphereRollFloor";
+                    floor_node.matrix = glm::translate(glm::mat4(1.0f),
+                            glm::vec3(0.0f, -1.0f, 0.0f));
+                    sim.addPhysicsBoxNode(&floor_node, 0.0f,
+                            20.0f, 1.0f, 20.0f);
+
+                    scenegraph::TransformNode sphere_node;
+                    sphere_node.name = "RollingSphere";
+                    sphere_node.matrix = glm::translate(glm::mat4(1.0f),
+                            glm::vec3(-5.0f, 0.51f, 0.0f));
+                    sim.addPhysicsSphereNode(&sphere_node, 1.0f, 0.5f);
+                    btRigidBody* sphere = sim.rigid_bodies["RollingSphere"];
+                    sphere->setRestitution(0.0f);
+                    sphere->setFriction(0.55f);
+                    sphere->setRollingFriction(0.0f);
+                    sphere->setSpinningFriction(0.0f);
+                    sphere->setDamping(0.0f, 0.0f);
+                    sphere->setLinearVelocity(btVector3(4.0f, 0.0f, 0.0f));
+
+                    sim.step();
+                    if (use_gpu)
+                        ASSERT_TRUE(sim.isGPUPhysicsActive());
+                    for (int step = 1; step < 31; ++step)
+                        sim.step();
+                    return btVector3(sphere->getLinearVelocity().x(),
+                            sphere->getAngularVelocity().z(), 0.0f);
+                };
+                const btVector3 cpu_roll_state =
+                        simulateSphereRoll(false);
+                const btVector3 gpu_roll_state =
+                        simulateSphereRoll(true);
+                const float cpu_roll_fraction =
+                        0.5f * std::fabs(cpu_roll_state.y()) /
+                                std::max(std::fabs(cpu_roll_state.x()), 0.01f);
+                const float gpu_roll_fraction =
+                        0.5f * std::fabs(gpu_roll_state.y()) /
+                                std::max(std::fabs(gpu_roll_state.x()), 0.01f);
+                ASSERT_TRUE(cpu_roll_fraction > 0.5f);
+                ASSERT_TRUE(gpu_roll_fraction > cpu_roll_fraction * 0.8f);
+
+                auto simulateTerrainSphereRoll = [&](bool use_gpu) {
+                    PhysicsTestSimulation sim;
+                    sim.setPhysicsBackend(use_gpu);
+                    auto heightmap =
+                            std::make_unique<droidgfxsim::HeightmapTerrain>();
+                    heightmap->generateProcedural(
+                            61, 61, 0.75f, 0.75f, -1.5f, 24.0f);
+                    const float z = 10.0f;
+                    const float terrain_height =
+                            heightmap->getHeightAt(0.0f, z);
+                    const float slope_z =
+                            (heightmap->getHeightAt(0.0f, z + 0.1f) -
+                                    heightmap->getHeightAt(0.0f, z - 0.1f)) /
+                            0.2f;
+                    scenegraph::TransformNode terrain_node;
+                    terrain_node.name = "SphereRollTerrain";
+                    ASSERT_TRUE(sim.addTerrainNode(&terrain_node,
+                            std::move(heightmap)) != nullptr);
+
+                    scenegraph::TransformNode sphere_node;
+                    sphere_node.name = "TerrainRollingSphere";
+                    sphere_node.matrix = glm::translate(glm::mat4(1.0f),
+                            glm::vec3(0.0f,
+                                    terrain_height + 0.5f * std::sqrt(
+                                            1.0f + slope_z * slope_z) + 0.01f,
+                                    z));
+                    sim.addPhysicsSphereNode(&sphere_node, 1.0f, 0.5f);
+                    btRigidBody* sphere =
+                            sim.rigid_bodies["TerrainRollingSphere"];
+                    sphere->setRestitution(0.0f);
+                    sphere->setFriction(0.55f);
+                    sphere->setRollingFriction(0.0f);
+                    sphere->setSpinningFriction(0.0f);
+                    sphere->setDamping(0.0f, 0.0f);
+                    sphere->setLinearVelocity(
+                            btVector3(0.0f, 3.0f * slope_z, 3.0f));
+
+                    sim.step();
+                    if (use_gpu)
+                        ASSERT_TRUE(sim.isGPUPhysicsActive());
+                    for (int step = 1; step < 31; ++step)
+                        sim.step();
+                    return btVector3(sphere->getLinearVelocity().z(),
+                            sphere->getAngularVelocity().x(), 0.0f);
+                };
+                const btVector3 cpu_terrain_roll_state =
+                        simulateTerrainSphereRoll(false);
+                const btVector3 gpu_terrain_roll_state =
+                        simulateTerrainSphereRoll(true);
+                const float cpu_terrain_roll_fraction =
+                        0.5f * std::fabs(cpu_terrain_roll_state.y()) /
+                                std::max(std::fabs(
+                                        cpu_terrain_roll_state.x()), 0.01f);
+                const float gpu_terrain_roll_fraction =
+                        0.5f * std::fabs(gpu_terrain_roll_state.y()) /
+                                std::max(std::fabs(
+                                        gpu_terrain_roll_state.x()), 0.01f);
+                ASSERT_TRUE(cpu_terrain_roll_fraction > 0.3f);
+                ASSERT_TRUE(gpu_terrain_roll_fraction >
+                        cpu_terrain_roll_fraction * 0.5f);
+            }
+            {
+                AssetManager asset_manager;
+                WavefrontSceneGraphFactory factory;
+                const bool rook_model_loaded = factory.addWavefront(
+                        "models.obj", glm::mat4(1.0f), &asset_manager);
+                ASSERT_TRUE(rook_model_loaded);
+                if (rook_model_loaded) {
+                    scenegraph::Node* model_root = factory.build();
+                    ASSERT_TRUE(model_root != nullptr);
+                    if (model_root) {
+                        scenegraph::TransformNode* lower_rook =
+                                scenegraph::find_transform_node(
+                                        "Prop_Rook_00", model_root);
+                        scenegraph::TransformNode* upper_rook =
+                                scenegraph::find_transform_node(
+                                        "Prop_Rook_01", model_root);
+                        ASSERT_TRUE(lower_rook != nullptr);
+                        ASSERT_TRUE(upper_rook != nullptr);
+                        if (lower_rook && upper_rook) {
+                            auto simulateRookStack = [&](bool use_gpu) {
+                                PhysicsTestSimulation sim;
+                                sim.setPhysicsBackend(use_gpu);
+                                scenegraph::TransformNode floor_node;
+                                floor_node.name = "RookStackFloor";
+                                floor_node.matrix = glm::translate(
+                                        glm::mat4(1.0f),
+                                        glm::vec3(0.0f, -0.5f, 0.0f));
+                                sim.addPhysicsBoxNode(&floor_node, 0.0f,
+                                        20.0f, 1.0f, 20.0f);
+
+                                lower_rook->matrix = glm::translate(
+                                        glm::mat4(1.0f),
+                                        glm::vec3(0.0f, 2.0f, 0.0f));
+                                upper_rook->matrix = glm::translate(
+                                        glm::mat4(1.0f),
+                                        glm::vec3(0.0f, 4.0f, 0.0f));
+                                sim.addPhysicsConvexHullNode(lower_rook, 3.0f);
+                                sim.addPhysicsConvexHullNode(upper_rook, 3.0f);
+                                sim.step();
+                                if (use_gpu)
+                                    ASSERT_TRUE(sim.isGPUPhysicsActive());
+
+                                for (int step = 1; step < 180; ++step)
+                                    sim.step();
+                                btTransform lower_transform;
+                                btTransform upper_transform;
+                                sim.rigid_bodies["Prop_Rook_00"]
+                                        ->getMotionState()->getWorldTransform(
+                                                lower_transform);
+                                sim.rigid_bodies["Prop_Rook_01"]
+                                        ->getMotionState()->getWorldTransform(
+                                                upper_transform);
+                                btVector3 lower_min, lower_max;
+                                btVector3 upper_min, upper_max;
+                                sim.rigid_bodies["Prop_Rook_00"]
+                                        ->getCollisionShape()->getAabb(
+                                                lower_transform, lower_min,
+                                                lower_max);
+                                sim.rigid_bodies["Prop_Rook_01"]
+                                        ->getCollisionShape()->getAabb(
+                                                upper_transform, upper_min,
+                                                upper_max);
+                                return static_cast<float>(
+                                        upper_min.y() - lower_max.y());
+                            };
+                            const float cpu_rook_gap =
+                                    simulateRookStack(false);
+                            const float gpu_rook_gap =
+                                    simulateRookStack(true);
+                            ASSERT_TRUE(std::fabs(gpu_rook_gap -
+                                    cpu_rook_gap) <= 0.1f);
+
+                            auto simulateRookImpact = [&](bool use_gpu) {
+                                PhysicsTestSimulation sim;
+                                sim.setPhysicsBackend(use_gpu);
+                                lower_rook->matrix = glm::translate(
+                                        glm::mat4(1.0f),
+                                        glm::vec3(-2.5f, 0.0f, 0.0f));
+                                upper_rook->matrix = glm::mat4(1.0f);
+                                sim.addPhysicsConvexHullNode(lower_rook, 3.0f);
+                                sim.addPhysicsConvexHullNode(upper_rook, 0.0f);
+                                btRigidBody* moving_rook =
+                                        sim.rigid_bodies["Prop_Rook_00"];
+                                moving_rook->setLinearVelocity(
+                                        btVector3(300.0f, 0.0f, 0.0f));
+                                sim.step();
+                                if (use_gpu)
+                                    ASSERT_TRUE(sim.isGPUPhysicsActive());
+                                btTransform transform;
+                                moving_rook->getMotionState()
+                                        ->getWorldTransform(transform);
+                                return static_cast<float>(
+                                        transform.getOrigin().x());
+                            };
+                            const float cpu_rook_impact_x =
+                                    simulateRookImpact(false);
+                            const float gpu_rook_impact_x =
+                                    simulateRookImpact(true);
+                            ASSERT_TRUE(cpu_rook_impact_x < 0.0f);
+                            ASSERT_TRUE(gpu_rook_impact_x < 0.0f);
+                            ASSERT_NEAR(gpu_rook_impact_x,
+                                    cpu_rook_impact_x, 0.5f);
+
+                            auto simulateRookRoll = [&](bool use_gpu) {
+                                PhysicsTestSimulation sim;
+                                sim.setPhysicsBackend(use_gpu);
+                                scenegraph::TransformNode floor_node;
+                                floor_node.name = "RookRollFloor";
+                                floor_node.matrix = glm::translate(
+                                        glm::mat4(1.0f),
+                                        glm::vec3(0.0f, -1.0f, 0.0f));
+                                sim.addPhysicsBoxNode(&floor_node, 0.0f,
+                                        20.0f, 1.0f, 20.0f);
+
+                                lower_rook->matrix = glm::translate(
+                                        glm::mat4(1.0f),
+                                        glm::vec3(-5.0f, 1.0f, 0.0f));
+                                sim.addPhysicsConvexHullNode(lower_rook, 3.0f);
+                                btRigidBody* rolling_rook =
+                                        sim.rigid_bodies["Prop_Rook_00"];
+                                btTransform transform;
+                                transform.setIdentity();
+                                transform.setRotation(btQuaternion(
+                                        btVector3(0.0f, 0.0f, 1.0f),
+                                        SIMD_HALF_PI));
+                                btVector3 local_min, local_max;
+                                rolling_rook->getCollisionShape()->getAabb(
+                                        transform, local_min, local_max);
+                                transform.setOrigin(btVector3(-5.0f,
+                                        -local_min.y() + 0.02f, 0.0f));
+                                rolling_rook->setWorldTransform(transform);
+                                rolling_rook->getMotionState()
+                                        ->setWorldTransform(transform);
+                                sim.dynamics_world->updateSingleAabb(
+                                        rolling_rook);
+                                rolling_rook->setLinearVelocity(
+                                        btVector3(0.0f, 0.0f, 4.0f));
+
+                                sim.step();
+                                if (use_gpu)
+                                    ASSERT_TRUE(sim.isGPUPhysicsActive());
+                                for (int step = 1; step < 31; ++step)
+                                    sim.step();
+                                return static_cast<float>(std::fabs(
+                                        rolling_rook->getAngularVelocity().x()));
+                            };
+                            const float cpu_rook_roll_speed =
+                                    simulateRookRoll(false);
+                            const float gpu_rook_roll_speed =
+                                    simulateRookRoll(true);
+                            ASSERT_TRUE(cpu_rook_roll_speed > 0.1f);
+                            ASSERT_TRUE(gpu_rook_roll_speed >
+                                    cpu_rook_roll_speed * 0.5f);
+                        }
+                        scenegraph::destroy(model_root);
+                    }
+                }
             }
         } else {
             ASSERT_TRUE(availability_sim.getBackend() == PhysicsBackend::CPU);

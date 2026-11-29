@@ -46,6 +46,20 @@ add_test(
     WORKING_DIRECTORY "${PROJECT_ROOT}/app/src/main/assets"
 )
 
+if(TARGET Bullet3OpenCL_clew)
+    add_executable(bullet_opencl_gpu_test test_bullet_opencl.cc)
+    target_compile_definitions(bullet_opencl_gpu_test PRIVATE B3_USE_CLEW=1)
+    target_link_libraries(bullet_opencl_gpu_test PRIVATE droidgfxsim_core)
+    add_test(
+        NAME bullet_opencl_gpu_test
+        COMMAND bullet_opencl_gpu_test
+    )
+    set_tests_properties(bullet_opencl_gpu_test PROPERTIES
+        SKIP_RETURN_CODE 77
+        WORKING_DIRECTORY "${PROJECT_ROOT}/app/src/main/assets"
+    )
+endif()
+
 add_custom_target(run_tests
     COMMAND unit_tests
     DEPENDS unit_tests
