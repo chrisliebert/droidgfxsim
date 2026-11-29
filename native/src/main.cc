@@ -337,7 +337,7 @@ static void renderImGuiWidgets(double frame_time, bool& reset_vk_cache) {
 				ImGui::TextUnformatted("Active: GPU");
 			} else if (physics_backend_selection == 1) {
 				ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
-					"GPU unavailable; fallback active: CPU");
+					"Scene unsupported by GPU; fallback active: CPU");
 			} else {
 				ImGui::TextUnformatted("Active: CPU");
 			}

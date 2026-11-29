@@ -8,39 +8,40 @@
 #include "simulation.h"
 
 #ifdef DROIDGFXSIM_HAS_BULLET3_OPENCL
-#include "Bullet3Collision/BroadPhaseCollision/b3DynamicBvhBroadphase.h"
-#include "Bullet3Collision/NarrowPhaseCollision/b3Config.h"
-#include "Bullet3OpenCL/BroadphaseCollision/b3GpuSapBroadphase.h"
 #include "Bullet3OpenCL/Initialize/b3OpenCLUtils.h"
-#include "Bullet3OpenCL/RigidBody/b3GpuNarrowPhase.h"
-#include "Bullet3OpenCL/RigidBody/b3GpuRigidBodyPipeline.h"
-#include <map>
+
+struct GpuPrimitiveBody {
+	cl_float4 position;
+	cl_float4 velocity;
+	cl_float4 rotation;
+	cl_float4 dimensions;
+	cl_int shape_type;
+	cl_float inv_mass;
+	cl_float restitution;
+	cl_float linear_damping;
+};
 
 struct GpuPhysicsBackend {
 	cl_context context;
 	cl_device_id device;
 	cl_command_queue queue;
-	b3GpuNarrowPhase* narrow_phase;
-	b3GpuBroadphaseInterface* broadphase;
-	b3DynamicBvhBroadphase* dbvt_broadphase;
-	b3GpuRigidBodyPipeline* pipeline;
-	std::vector<btRigidBody*> mapped_bodies;
-	std::map<float, int> sphere_collidables;
+	cl_mem input_buffer;
+	cl_mem output_buffer;
+	cl_kernel step_kernel;
+	std::vector<GpuPrimitiveBody> host_bodies;
 
 	GpuPhysicsBackend()
 		: context(nullptr),
 		  device(nullptr),
 		  queue(nullptr),
-		  narrow_phase(nullptr),
-		  broadphase(nullptr),
-		  dbvt_broadphase(nullptr),
-		  pipeline(nullptr) {}
+		  input_buffer(nullptr),
+		  output_buffer(nullptr),
+		  step_kernel(nullptr) {}
 
 	~GpuPhysicsBackend() {
-		delete pipeline;
-		delete dbvt_broadphase;
-		delete narrow_phase;
-		delete broadphase;
+		if (step_kernel) clReleaseKernel(step_kernel);
+		if (input_buffer) clReleaseMemObject(input_buffer);
+		if (output_buffer) clReleaseMemObject(output_buffer);
 		if (queue) {
 			clReleaseCommandQueue(queue);
 		}
@@ -62,132 +63,194 @@ struct GpuPhysicsBackend {
 		if (!device) {
 			return false;
 		}
-		char vendor[256] = {};
-		clGetDeviceInfo(device, CL_DEVICE_VENDOR, sizeof(vendor), vendor, nullptr);
-		std::string vendor_name(vendor);
-		std::transform(vendor_name.begin(), vendor_name.end(), vendor_name.begin(),
-				[](unsigned char character) {
-					return static_cast<char>(std::tolower(character));
-				});
-		if (vendor_name.find("qualcomm") != std::string::npos ||
-				vendor_name.find("arm") != std::string::npos) {
-			return false;
-		}
 		queue = clCreateCommandQueue(context, device, 0, &error);
 		if (!queue || error != CL_SUCCESS) {
 			return false;
 		}
 
-		b3Config config;
-		config.m_maxConvexBodies = 2048;
-		config.m_maxConvexShapes = 2048;
-		config.m_maxBroadphasePairs = 32768;
-		config.m_maxContactCapacity = 32768;
-		narrow_phase = new (std::nothrow) b3GpuNarrowPhase(
-				context, device, queue, config);
-		broadphase = new (std::nothrow) b3GpuSapBroadphase(
-				context, device, queue);
-		dbvt_broadphase = new (std::nothrow) b3DynamicBvhBroadphase(
-				config.m_maxConvexBodies);
-		if (!narrow_phase || !broadphase || !dbvt_broadphase) {
-			return false;
+		static const char* kernel_source =
+			"typedef struct { float4 position; float4 velocity; float4 rotation; float4 dimensions; int shapeType; float invMass; float restitution; float linearDamping; } GpuPrimitiveBody;\n"
+			"__kernel void stepPrimitive(__global const GpuPrimitiveBody* input, __global GpuPrimitiveBody* output, float dt, float4 gravity, float groundY) {\n"
+			" GpuPrimitiveBody b = input[0];\n"
+			" b.velocity.xyz += gravity.xyz * dt; b.velocity.xyz *= pow(1.0f - b.linearDamping, dt); b.position.xyz += b.velocity.xyz * dt;\n"
+			" float x = b.rotation.x, y = b.rotation.y, z = b.rotation.z, w = b.rotation.w;\n"
+			" float axisY = 1.0f - 2.0f * (x * x + z * z); float extent;\n"
+			" if (b.shapeType == 0) extent = b.dimensions.x;\n"
+			" else if (b.shapeType == 1) { float axisX = 2.0f * (x * y + w * z); float axisZ = 2.0f * (y * z - w * x); extent = fabs(axisX) * b.dimensions.x + fabs(axisY) * b.dimensions.y + fabs(axisZ) * b.dimensions.z; }\n"
+			" else { float vertical = clamp(fabs(axisY), 0.0f, 1.0f); float radial = sqrt(fmax(0.0f, 1.0f - vertical * vertical));\n"
+			"  if (b.shapeType == 2) extent = b.dimensions.y * vertical + b.dimensions.x * radial + b.dimensions.z;\n"
+			"  else extent = b.dimensions.x + b.dimensions.y * vertical;\n"
+			" }\n"
+			" if (b.position.y - extent < groundY) { b.position.y = groundY + extent; if (b.velocity.y < 0.0f) b.velocity.y = -b.velocity.y * b.restitution; }\n"
+			" output[0] = b;\n"
+			"}\n";
+
+		input_buffer = clCreateBuffer(context, CL_MEM_READ_ONLY,
+				sizeof(GpuPrimitiveBody), nullptr, &error);
+		if (!input_buffer || error != CL_SUCCESS) return false;
+		output_buffer = clCreateBuffer(context, CL_MEM_WRITE_ONLY,
+				sizeof(GpuPrimitiveBody), nullptr, &error);
+		if (!output_buffer || error != CL_SUCCESS) return false;
+		cl_program program = b3OpenCLUtils::compileCLProgramFromString(
+				context, device, kernel_source, &error, "", "droidgfxsim_primitive.cl");
+		if (!program || error != CL_SUCCESS) return false;
+		step_kernel = b3OpenCLUtils::compileCLKernelFromString(
+				context, device, kernel_source, "stepPrimitive", &error, program);
+		clReleaseProgram(program);
+		return step_kernel && error == CL_SUCCESS;
+	}
+
+	bool supportsWorld(btDiscreteDynamicsWorld* world,
+			const droidgfxsim::HeightmapTerrain* terrain,
+			btRigidBody*& body, GpuPrimitiveBody& gpu_body) const {
+		if (!world || world->getNumConstraints() != 0) return false;
+		const btVector3& world_gravity = world->getGravity();
+		if (world_gravity.x() != 0.0f || world_gravity.z() != 0.0f) return false;
+
+		body = nullptr;
+		int dynamic_body_count = 0;
+		int terrain_body_count = 0;
+		for (int i = 0; i < world->getNumCollisionObjects(); ++i) {
+			btRigidBody* candidate =
+					btRigidBody::upcast(world->getCollisionObjectArray()[i]);
+			if (!candidate) return false;
+			if (candidate->getInvMass() > 0.0f) {
+				body = candidate;
+				++dynamic_body_count;
+			} else if (terrain &&
+					candidate->getCollisionShape() &&
+					candidate->getCollisionShape()->getShapeType() ==
+							TERRAIN_SHAPE_PROXYTYPE) {
+				++terrain_body_count;
+			} else {
+				return false;
+			}
 		}
-		pipeline = new (std::nothrow) b3GpuRigidBodyPipeline(
-				context, device, queue, narrow_phase, broadphase,
-				dbvt_broadphase, config);
-		if (!pipeline) {
+		if (dynamic_body_count != 1 ||
+				(terrain && terrain_body_count != 1) ||
+				(!terrain && terrain_body_count != 0)) return false;
+		if (!body || body->getInvMass() <= 0.0f || body->isKinematicObject() ||
+				!body->getMotionState() || !body->isActive()) return false;
+
+		const btVector3& linear_factor = body->getLinearFactor();
+		if (linear_factor.x() != 1.0f || linear_factor.y() != 1.0f ||
+				linear_factor.z() != 1.0f ||
+				body->getLinearVelocity().x() != 0.0f ||
+				body->getLinearVelocity().z() != 0.0f ||
+				body->getAngularVelocity().length2() != 0.0f ||
+				body->getTotalForce().length2() != 0.0f ||
+				body->getTotalTorque().length2() != 0.0f) {
 			return false;
 		}
 
-		const float gravity[] = {0.0f, -10.0f, 0.0f};
-		pipeline->setGravity(gravity);
+		btCollisionShape* shape = body->getCollisionShape();
+		if (!shape) return false;
+		btVector3 dimensions(0, 0, 0);
+		cl_int shape_type = -1;
+		switch (shape->getShapeType()) {
+			case SPHERE_SHAPE_PROXYTYPE:
+				shape_type = 0;
+				dimensions.setX(static_cast<btSphereShape*>(shape)->getRadius());
+				break;
+			case BOX_SHAPE_PROXYTYPE: {
+				shape_type = 1;
+				btVector3 half_extents =
+						static_cast<btBoxShape*>(shape)->getHalfExtentsWithMargin();
+				dimensions = half_extents;
+				break;
+			}
+			case CYLINDER_SHAPE_PROXYTYPE: {
+				btCylinderShape* cylinder = static_cast<btCylinderShape*>(shape);
+				if (cylinder->getUpAxis() != 1) return false;
+				shape_type = 2;
+				dimensions.setX(cylinder->getHalfExtentsWithoutMargin().x());
+				dimensions.setY(cylinder->getHalfExtentsWithoutMargin().y());
+				dimensions.setZ(cylinder->getMargin());
+				break;
+			}
+			case CAPSULE_SHAPE_PROXYTYPE: {
+				btCapsuleShape* capsule = static_cast<btCapsuleShape*>(shape);
+				if (capsule->getUpAxis() != 1) return false;
+				shape_type = 3;
+				dimensions.setX(capsule->getRadius());
+				dimensions.setY(capsule->getHalfHeight());
+				break;
+			}
+			default:
+				return false;
+		}
+
+		const btTransform& transform = body->getWorldTransform();
+		const btVector3& origin = transform.getOrigin();
+		const btVector3& velocity = body->getLinearVelocity();
+		const btQuaternion& rotation = transform.getRotation();
+		gpu_body.position = {origin.x(), origin.y(), origin.z(), 1.0f};
+		gpu_body.velocity = {velocity.x(), velocity.y(), velocity.z(), 0.0f};
+		gpu_body.rotation = {rotation.x(), rotation.y(), rotation.z(), rotation.w()};
+		gpu_body.dimensions = {dimensions.x(), dimensions.y(), dimensions.z(), 0.0f};
+		gpu_body.shape_type = shape_type;
+		gpu_body.inv_mass = body->getInvMass();
+		gpu_body.restitution = body->getRestitution();
+		gpu_body.linear_damping = body->getLinearDamping();
 		return true;
 	}
 
-	bool containsBody(btRigidBody* body) const {
-		return std::find(mapped_bodies.begin(), mapped_bodies.end(), body) != mapped_bodies.end();
-	}
+	bool step(btDiscreteDynamicsWorld* world,
+			const droidgfxsim::HeightmapTerrain* terrain, float dt) {
+		btRigidBody* body = nullptr;
+		GpuPrimitiveBody input_body;
+		if (!step_kernel ||
+				!supportsWorld(world, terrain, body, input_body)) return false;
+		host_bodies.assign(1, input_body);
 
-	void registerMissingBodies(btDiscreteDynamicsWorld* world) {
-		if (!world || !narrow_phase || !pipeline) return;
-
-		for (int i = 0; i < world->getNumCollisionObjects() &&
-				static_cast<int>(mapped_bodies.size()) < 2048; ++i) {
-			btCollisionObject* object = world->getCollisionObjectArray()[i];
-			btRigidBody* body = btRigidBody::upcast(object);
-			if (!body || containsBody(body)) continue;
-
-			btCollisionShape* shape = body->getCollisionShape();
-			int collidable = -1;
-			btTransform transform;
-			body->getMotionState()->getWorldTransform(transform);
-			const btVector3 origin = transform.getOrigin();
-			const btQuaternion rotation = transform.getRotation();
-			float position[] = {origin.x(), origin.y(), origin.z()};
-			float orientation[] = {rotation.x(), rotation.y(), rotation.z(), rotation.w()};
-			const float mass = body->getInvMass() > 0.0f
-					? 1.0f / body->getInvMass()
-					: 0.0f;
-
-			if (shape && shape->getShapeType() == SPHERE_SHAPE_PROXYTYPE) {
-				const float radius = static_cast<btSphereShape*>(shape)->getRadius();
-				auto cached = sphere_collidables.find(radius);
-				if (cached == sphere_collidables.end()) {
-					collidable = narrow_phase->registerSphereShape(radius);
-					sphere_collidables[radius] = collidable;
-				} else {
-					collidable = cached->second;
-				}
-			} else if (shape && shape->getShapeType() == BOX_SHAPE_PROXYTYPE) {
-				const btVector3 half = static_cast<btBoxShape*>(shape)->getHalfExtentsWithMargin();
-				const float vertices[] = {
-					-half.x(), -half.y(), -half.z(),
-					 half.x(), -half.y(), -half.z(),
-					 half.x(),  half.y(), -half.z(),
-					-half.x(),  half.y(), -half.z(),
-					-half.x(), -half.y(),  half.z(),
-					 half.x(), -half.y(),  half.z(),
-					 half.x(),  half.y(),  half.z(),
-					-half.x(),  half.y(),  half.z()
-				};
-				const float scaling[] = {1.0f, 1.0f, 1.0f};
-				collidable = narrow_phase->registerConvexHullShape(
-						vertices, sizeof(float) * 3, 8, scaling);
-			}
-
-			if (collidable >= 0) {
-				const int body_index = pipeline->registerPhysicsInstance(
-						mass, position, orientation, collidable,
-						static_cast<int>(mapped_bodies.size()), false);
-				if (body_index >= 0) {
-					mapped_bodies.push_back(body);
-				}
+		cl_int error = clEnqueueWriteBuffer(queue, input_buffer, CL_TRUE, 0,
+				sizeof(GpuPrimitiveBody), host_bodies.data(), 0, nullptr, nullptr);
+		if (error != CL_SUCCESS) return false;
+		btVector3 world_gravity = world->getGravity();
+		cl_float4 gravity;
+		gravity.s[0] = world_gravity.x();
+		gravity.s[1] = world_gravity.y();
+		gravity.s[2] = world_gravity.z();
+		gravity.s[3] = 0.0f;
+		error = clSetKernelArg(step_kernel, 0, sizeof(cl_mem), &input_buffer);
+		error |= clSetKernelArg(step_kernel, 1, sizeof(cl_mem), &output_buffer);
+		error |= clSetKernelArg(step_kernel, 2, sizeof(float), &dt);
+		error |= clSetKernelArg(step_kernel, 3, sizeof(gravity), &gravity);
+		float ground_y = 0.0f;
+		if (terrain) {
+			const float next_x = input_body.position.s[0] +
+					input_body.velocity.s[0] * dt;
+			const float next_z = input_body.position.s[2] +
+					input_body.velocity.s[2] * dt;
+			const float footprint = std::sqrt(
+					input_body.dimensions.s[0] * input_body.dimensions.s[0] +
+					input_body.dimensions.s[1] * input_body.dimensions.s[1] +
+					input_body.dimensions.s[2] * input_body.dimensions.s[2]);
+			ground_y = terrain->getHeightAt(next_x, next_z);
+			for (int sample = 0; sample < 8; ++sample) {
+				const float angle = static_cast<float>(sample) * 0.7853981634f;
+				const float x = next_x + std::cos(angle) * footprint;
+				const float z = next_z + std::sin(angle) * footprint;
+				ground_y = std::max(ground_y, terrain->getHeightAt(x, z));
 			}
 		}
-		pipeline->writeAllInstancesToGpu();
-		narrow_phase->writeAllBodiesToGpu();
-		broadphase->writeAabbsToGpu();
-		pipeline->setupGpuAabbsFull();
-	}
+		error |= clSetKernelArg(step_kernel, 4, sizeof(float), &ground_y);
+		if (error != CL_SUCCESS) return false;
+		size_t global = 1;
+		if (clEnqueueNDRangeKernel(queue, step_kernel, 1, nullptr,
+				&global, nullptr, 0, nullptr, nullptr) != CL_SUCCESS) return false;
+		if (clEnqueueReadBuffer(queue, output_buffer, CL_TRUE, 0,
+				sizeof(GpuPrimitiveBody), host_bodies.data(),
+				0, nullptr, nullptr) != CL_SUCCESS) return false;
 
-	void syncTransformsFromGpu() {
-		if (!narrow_phase) return;
-		narrow_phase->readbackAllBodiesToCpu();
-		for (int i = 0; i < static_cast<int>(mapped_bodies.size()); ++i) {
-			float position[4] = {};
-			float orientation[4] = {};
-			if (!narrow_phase->getObjectTransformFromCpu(
-					position, orientation, i)) continue;
-			btRigidBody* body = mapped_bodies[i];
-			btTransform transform;
-			transform.setOrigin(btVector3(position[0], position[1], position[2]));
-			transform.setRotation(btQuaternion(
-					orientation[0], orientation[1], orientation[2], orientation[3]));
-			if (body->getMotionState()) {
-				body->getMotionState()->setWorldTransform(transform);
-			}
-			body->setWorldTransform(transform);
-		}
+		btTransform transform = body->getWorldTransform();
+		transform.setOrigin(btVector3(host_bodies[0].position.s[0],
+				host_bodies[0].position.s[1], host_bodies[0].position.s[2]));
+		if (body->getMotionState()) body->getMotionState()->setWorldTransform(transform);
+		body->setWorldTransform(transform);
+		body->setLinearVelocity(btVector3(host_bodies[0].velocity.s[0],
+				host_bodies[0].velocity.s[1], host_bodies[0].velocity.s[2]));
+		return true;
 	}
 };
 #else
@@ -752,17 +815,22 @@ bool Simulation::isGPUPhysicsAvailable() const noexcept {
 }
 
 bool Simulation::isGPUPhysicsActive() const noexcept {
-	return selected_backend == PhysicsBackend::GPU && gpu_available;
+	if (selected_backend != PhysicsBackend::GPU || !gpu_available ||
+			!gpu_backend || !gpu_backend->step_kernel) return false;
+#ifdef DROIDGFXSIM_HAS_BULLET3_OPENCL
+	btRigidBody* body = nullptr;
+	GpuPrimitiveBody gpu_body;
+	return gpu_backend->supportsWorld(dynamics_world, terrain.get(), body, gpu_body);
+#else
+	return false;
+#endif
 }
 
 void Simulation::step() {
 #ifdef DROIDGFXSIM_HAS_BULLET3_OPENCL
 	if (selected_backend == PhysicsBackend::GPU && gpu_available &&
-			gpu_backend && gpu_backend->pipeline) {
-		gpu_backend->registerMissingBodies(dynamics_world);
-		gpu_backend->pipeline->stepSimulation(1.f / 60.f);
-		gpu_backend->syncTransformsFromGpu();
-		return;
+			gpu_backend && gpu_backend->step_kernel) {
+		if (gpu_backend->step(dynamics_world, terrain.get(), 1.f / 60.f)) return;
 	}
 #endif
 	if (dynamics_world) {

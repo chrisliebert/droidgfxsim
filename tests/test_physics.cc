@@ -1058,25 +1058,180 @@ int runPhysicsTests() {
     }
 
     // =========================================================================
-    // Test 12: Physics Backend Selection and CPU Fallback
+    // Test 12: Physics Backend Selection, Primitive GPU Stepping, and CPU Fallback
     // =========================================================================
     {
-        Simulation sim;
-        ASSERT_TRUE(sim.getBackend() == PhysicsBackend::CPU);
-        sim.setPhysicsBackend(false);
-        ASSERT_TRUE(sim.getBackend() == PhysicsBackend::CPU);
-        ASSERT_FALSE(sim.isGPUPhysicsActive());
-
-        sim.setPhysicsBackend(true);
-        if (sim.isGPUPhysicsAvailable()) {
-            ASSERT_TRUE(sim.getBackend() == PhysicsBackend::GPU);
-            ASSERT_TRUE(sim.isGPUPhysicsActive());
+        // CPU fallback remains functional for the supported dynamic primitives.
+        {
+            Simulation sim;
+            ASSERT_TRUE(sim.getBackend() == PhysicsBackend::CPU);
             sim.setPhysicsBackend(false);
             ASSERT_TRUE(sim.getBackend() == PhysicsBackend::CPU);
             ASSERT_FALSE(sim.isGPUPhysicsActive());
-        } else {
-            ASSERT_TRUE(sim.getBackend() == PhysicsBackend::CPU);
+
+            scenegraph::TransformNode sphere_node;
+            sphere_node.name = "CpuSphere";
+            sphere_node.matrix = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 10.0f, 0.0f));
+            sim.addPhysicsSphereNode(&sphere_node, 1.0f, 0.5f);
+            for (int step = 0; step < 60; ++step) sim.step();
+            btTransform transform;
+            sim.rigid_bodies["CpuSphere"]->getMotionState()->getWorldTransform(transform);
+            ASSERT_TRUE(transform.getOrigin().y() < 10.0f);
+        }
+        {
+            PhysicsTestSimulation sim;
+            scenegraph::TransformNode box_node;
+            box_node.name = "CpuBox";
+            box_node.matrix = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 10.0f, 0.0f));
+            sim.addPhysicsBoxNode(&box_node, 1.0f, 0.5f, 0.5f, 0.5f);
+            for (int step = 0; step < 60; ++step) sim.step();
+            btTransform transform;
+            sim.rigid_bodies["CpuBox"]->getMotionState()->getWorldTransform(transform);
+            ASSERT_TRUE(transform.getOrigin().y() < 10.0f);
+        }
+        {
+            Simulation sim;
+            scenegraph::TransformNode cylinder_node;
+            cylinder_node.name = "CpuCylinder";
+            cylinder_node.matrix = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 10.0f, 0.0f));
+            sim.addPhysicsCylinderNode(&cylinder_node, 1.0f, 0.5f, 1.0f);
+            for (int step = 0; step < 60; ++step) sim.step();
+            btTransform transform;
+            sim.rigid_bodies["CpuCylinder"]->getMotionState()->getWorldTransform(transform);
+            ASSERT_TRUE(transform.getOrigin().y() < 10.0f);
+        }
+        {
+            Simulation sim;
+            btCapsuleShape* capsule_shape = new btCapsuleShape(0.5f, 0.5f);
+            sim.collision_shapes.push_back(capsule_shape);
+            btVector3 inertia(0.0f, 0.0f, 0.0f);
+            capsule_shape->calculateLocalInertia(1.0f, inertia);
+            btTransform start;
+            start.setIdentity();
+            start.setOrigin(btVector3(0.0f, 10.0f, 0.0f));
+            btDefaultMotionState* motion_state = new btDefaultMotionState(start);
+            btRigidBody::btRigidBodyConstructionInfo info(1.0f, motion_state, capsule_shape, inertia);
+            btRigidBody* capsule_body = new btRigidBody(info);
+            sim.dynamics_world->addRigidBody(capsule_body);
+            for (int step = 0; step < 60; ++step) sim.step();
+            btTransform transform;
+            motion_state->getWorldTransform(transform);
+            ASSERT_TRUE(transform.getOrigin().y() < 10.0f);
+        }
+        {
+            PhysicsTestSimulation sim;
+            sim.setPhysicsBackend(true);
+            scenegraph::TransformNode first_node;
+            first_node.name = "FallbackSphereA";
+            first_node.matrix = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 10.0f, 0.0f));
+            sim.addPhysicsSphereNode(&first_node, 1.0f, 0.5f);
+            scenegraph::TransformNode second_node;
+            second_node.name = "FallbackSphereB";
+            second_node.matrix = glm::translate(glm::mat4(1.0f), glm::vec3(4.0f, 15.0f, 0.0f));
+            sim.addPhysicsSphereNode(&second_node, 1.0f, 0.5f);
             ASSERT_FALSE(sim.isGPUPhysicsActive());
+
+            for (int step = 0; step < 60; ++step) sim.step();
+            btTransform first_transform;
+            btTransform second_transform;
+            sim.rigid_bodies["FallbackSphereA"]->getMotionState()->getWorldTransform(first_transform);
+            sim.rigid_bodies["FallbackSphereB"]->getMotionState()->getWorldTransform(second_transform);
+            ASSERT_TRUE(first_transform.getOrigin().y() < 10.0f);
+            ASSERT_TRUE(second_transform.getOrigin().y() < 15.0f);
+        }
+
+        Simulation availability_sim;
+        availability_sim.setPhysicsBackend(true);
+        if (availability_sim.isGPUPhysicsAvailable()) {
+            ASSERT_TRUE(availability_sim.getBackend() == PhysicsBackend::GPU);
+            ASSERT_FALSE(availability_sim.isGPUPhysicsActive());
+
+            {
+                PhysicsTestSimulation sim;
+                sim.setPhysicsBackend(true);
+                scenegraph::TransformNode node;
+                node.name = "GpuSphere";
+                node.matrix = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 10.0f, 0.0f));
+                sim.addPhysicsSphereNode(&node, 1.0f, 0.5f);
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+                for (int step = 0; step < 60; ++step) sim.step();
+                btTransform transform;
+                sim.rigid_bodies["GpuSphere"]->getMotionState()->getWorldTransform(transform);
+                ASSERT_TRUE(transform.getOrigin().y() < 10.0f);
+            }
+            {
+                PhysicsTestSimulation sim;
+                sim.setPhysicsBackend(true);
+                scenegraph::TransformNode terrain_node;
+                terrain_node.name = "GpuTerrain";
+                auto heightfield = std::make_unique<droidgfxsim::HeightmapTerrain>();
+                heightfield->generateProcedural(61, 61, 0.75f, 0.75f, -1.5f, 24.0f);
+                const float terrain_z = -18.0f;
+                const float ground_height = heightfield->getHeightAt(0.0f, terrain_z);
+                ASSERT_TRUE(ground_height > 1.0f);
+                ASSERT_TRUE(sim.addTerrainNode(&terrain_node, std::move(heightfield)) != nullptr);
+
+                scenegraph::TransformNode sphere_node;
+                sphere_node.name = "GpuTerrainSphere";
+                sphere_node.matrix = glm::translate(glm::mat4(1.0f),
+                        glm::vec3(0.0f, ground_height + 10.0f, terrain_z));
+                sim.addPhysicsSphereNode(&sphere_node, 1.0f, 0.5f);
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+
+                for (int step = 0; step < 240; ++step) sim.step();
+                btTransform transform;
+                sim.rigid_bodies["GpuTerrainSphere"]->getMotionState()->getWorldTransform(transform);
+                ASSERT_TRUE(transform.getOrigin().y() >= ground_height + 0.5f - 0.05f);
+            }
+            {
+                PhysicsTestSimulation sim;
+                sim.setPhysicsBackend(true);
+                scenegraph::TransformNode node;
+                node.name = "GpuBox";
+                node.matrix = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 10.0f, 0.0f));
+                sim.addPhysicsBoxNode(&node, 1.0f, 0.5f, 0.5f, 0.5f);
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+                for (int step = 0; step < 60; ++step) sim.step();
+                btTransform transform;
+                sim.rigid_bodies["GpuBox"]->getMotionState()->getWorldTransform(transform);
+                ASSERT_TRUE(transform.getOrigin().y() < 10.0f);
+            }
+            {
+                Simulation sim;
+                sim.setPhysicsBackend(true);
+                scenegraph::TransformNode node;
+                node.name = "GpuCylinder";
+                node.matrix = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 10.0f, 0.0f));
+                sim.addPhysicsCylinderNode(&node, 1.0f, 0.5f, 1.0f);
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+                for (int step = 0; step < 60; ++step) sim.step();
+                btTransform transform;
+                sim.rigid_bodies["GpuCylinder"]->getMotionState()->getWorldTransform(transform);
+                ASSERT_TRUE(transform.getOrigin().y() < 10.0f);
+            }
+            {
+                Simulation sim;
+                sim.setPhysicsBackend(true);
+                btCapsuleShape* capsule_shape = new btCapsuleShape(0.5f, 0.5f);
+                sim.collision_shapes.push_back(capsule_shape);
+                btVector3 inertia(0.0f, 0.0f, 0.0f);
+                capsule_shape->calculateLocalInertia(1.0f, inertia);
+                btTransform start;
+                start.setIdentity();
+                start.setOrigin(btVector3(0.0f, 10.0f, 0.0f));
+                btDefaultMotionState* motion_state = new btDefaultMotionState(start);
+                btRigidBody::btRigidBodyConstructionInfo info(1.0f, motion_state, capsule_shape, inertia);
+                btRigidBody* capsule_body = new btRigidBody(info);
+                sim.dynamics_world->addRigidBody(capsule_body);
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+                for (int step = 0; step < 60; ++step) sim.step();
+                btTransform transform;
+                motion_state->getWorldTransform(transform);
+                ASSERT_TRUE(transform.getOrigin().y() < 10.0f);
+            }
+        } else {
+            ASSERT_TRUE(availability_sim.getBackend() == PhysicsBackend::CPU);
+            ASSERT_FALSE(availability_sim.isGPUPhysicsActive());
         }
     }
 
