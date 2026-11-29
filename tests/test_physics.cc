@@ -1057,5 +1057,28 @@ int runPhysicsTests() {
         }
     }
 
+    // =========================================================================
+    // Test 12: Physics Backend Selection and CPU Fallback
+    // =========================================================================
+    {
+        Simulation sim;
+        ASSERT_TRUE(sim.getBackend() == PhysicsBackend::CPU);
+        sim.setPhysicsBackend(false);
+        ASSERT_TRUE(sim.getBackend() == PhysicsBackend::CPU);
+        ASSERT_FALSE(sim.isGPUPhysicsActive());
+
+        sim.setPhysicsBackend(true);
+        if (sim.isGPUPhysicsAvailable()) {
+            ASSERT_TRUE(sim.getBackend() == PhysicsBackend::GPU);
+            ASSERT_TRUE(sim.isGPUPhysicsActive());
+            sim.setPhysicsBackend(false);
+            ASSERT_TRUE(sim.getBackend() == PhysicsBackend::CPU);
+            ASSERT_FALSE(sim.isGPUPhysicsActive());
+        } else {
+            ASSERT_TRUE(sim.getBackend() == PhysicsBackend::CPU);
+            ASSERT_FALSE(sim.isGPUPhysicsActive());
+        }
+    }
+
     return failures;
 }

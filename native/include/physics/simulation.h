@@ -17,12 +17,26 @@
 
 using scenegraph::TransformNode;
 
+enum class PhysicsBackend {
+	CPU,
+	GPU
+};
+
+struct GpuPhysicsBackend;
+
 typedef struct PhysicsNode {
 	btCollisionShape* collision_shape;
 	btRigidBody* body;
 	btScalar mass;
 	TransformNode* transform_node;
 } PhysicsNode;
+
+// Hot-path sync reads body->getUserPointer() as PhysicsNode*. Set it at creation.
+inline void bindPhysicsUserPointer(btRigidBody* body, PhysicsNode* node) {
+	if (body) {
+		body->setUserPointer(node);
+	}
+}
 
 class Simulation {
 protected:
@@ -31,6 +45,9 @@ protected:
 	btBroadphaseInterface* overlapping_pair_cache;
 	btSequentialImpulseConstraintSolver* solver;
 	std::vector<PhysicsNode*> allocated_physics_nodes;
+	PhysicsBackend selected_backend;
+	bool gpu_available;
+	GpuPhysicsBackend* gpu_backend;
 
     void addPhysicsNode(TransformNode* trans_node, btCollisionShape* collision_shape, float mass, float offset_x, float offset_y, float offset_z);
     void addPhysicsNode(TransformNode* trans_node, btCollisionShape* collision_shape, float mass);
@@ -59,6 +76,12 @@ public:
 	float getTerrainHeightAt(float x, float z) const;
 	void applyForce(const std::string& rigid_body_name, const btVector3& force, const btVector3& rel_pos);
 	void parseXMLNode(rapidxml::xml_node<>* my_xml_node, scenegraph::Node* scene_node);
+	void setBackend(PhysicsBackend backend) noexcept;
+	PhysicsBackend getBackend() const noexcept;
+	bool isGpuAvailable() const noexcept;
+	void setPhysicsBackend(bool use_gpu) noexcept;
+	bool isGPUPhysicsAvailable() const noexcept;
+	bool isGPUPhysicsActive() const noexcept;
 	void step();
 };
 

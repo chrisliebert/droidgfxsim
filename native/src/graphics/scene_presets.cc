@@ -227,6 +227,7 @@ bool ScenePresets::loadPreset(int preset_index, Application* app, Simulation* si
                                 pn->collision_shape = shape;
                                 pn->mass = mass;
                                 pn->transform_node = tn;
+                                bindPhysicsUserPointer(body, pn);
 
                                 int obj_idx = target_sim->dynamics_world->getNumCollisionObjects() - 1;
                                 target_sim->collision_node_index.insert(std::make_pair(obj_idx, pn));

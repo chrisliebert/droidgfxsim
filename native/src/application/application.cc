@@ -364,6 +364,7 @@ void Application::spawnDynamicDebris(float x, float y, float z, float radius, fl
 		PhysicsNode* pn = spawned_debris_nodes[debris_recycle_index];
 		debris_recycle_index = (debris_recycle_index + 1) % spawned_debris_nodes.size();
 		if (pn && pn->body) {
+			bindPhysicsUserPointer(pn->body, pn);
 			btTransform trans;
 			trans.setIdentity();
 			trans.setOrigin(btVector3(x, y, z));
@@ -587,6 +588,7 @@ void Application::spawnDynamicDebris(float x, float y, float z, float radius, fl
 		pn->body = body;
 		pn->mass = btScalar(mass);
 		pn->transform_node = trans_node;
+		bindPhysicsUserPointer(body, pn);
 
 		int obj_idx = simulation->dynamics_world->getNumCollisionObjects() - 1;
 		simulation->collision_node_index.insert(std::make_pair(obj_idx, pn));
@@ -640,15 +642,20 @@ void Application::step() {
 			applyDownhillVelocity(body, vx_small);
 		}
 
-		auto itr = simulation->collision_node_index.find(j);
-		if (itr != simulation->collision_node_index.end() && itr->second->mass > 0.f) {
+		// Sleeping bodies have not moved. Skip the graphics sync hot path.
+		if (!body || !body->isActive()) {
+			continue;
+		}
+
+		PhysicsNode* node = static_cast<PhysicsNode*>(body->getUserPointer());
+		if (node && node->mass > 0.f && node->transform_node) {
 			btVector3 origin_bt = trans.getOrigin();
 			glm::vec3 pos((float) origin_bt.x(), (float) origin_bt.y(), (float) origin_bt.z());
 			glm::mat4 pos_mat = glm::translate(glm::mat4(1.0f), pos);
 			btQuaternion rotation_bt = trans.getRotation();
 			glm::quat quat(rotation_bt.w(), rotation_bt.x(), rotation_bt.y(), rotation_bt.z());
 			glm::mat4 rotation = glm::toMat4(quat);
-			itr->second->transform_node->matrix = pos_mat * rotation;
+			node->transform_node->matrix = pos_mat * rotation;
 		}
 	}
 
