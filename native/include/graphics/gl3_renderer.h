@@ -5,6 +5,7 @@
 
 #include "graphics/renderer_interface.h"
 #include "graphics/scene_graph.h"
+#include "graphics/Frustum.h"
 #include <map>
 #include <string>
 
@@ -19,9 +20,17 @@ protected:
 	std::map<GeometryNode*, GLuint> vbos;
 	std::map<GeometryNode*, GLuint> ibos;
 	std::map<std::string, GLuint> texture_ids;
-	GLuint matrix_uniform_location;
+	GLint matrix_uniform_location;
+	GLint normal_matrix_uniform_location;
+	GLint light_pos_uniform_location;
+	GLint diffuse_texture_uniform_location;
 	GLuint default_texture_id;
+	Frustum frustum;
+	glm::mat4 current_model_matrix;
+	glm::mat4 frame_modelview;
 
+	void uploadModelUniforms(const glm::mat4& model);
+	bool isSphereVisible(const GeometryNode* geometry_node) const;
 	void walk_init_buffers(Node* node);
 	void walk_render(Node* node);
 public:

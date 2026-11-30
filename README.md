@@ -27,12 +27,14 @@
 - 🌋 **Next-Gen Vulkan 1.3 Architecture (`--vulkan`):** Modern low-overhead explicit rendering backend alongside OpenGL 3.3 and GLES 2.0. Explicit physical device selection, dedicated graphics/compute queues, two-tier memory model (Host-visible staging buffer mapped to Device-local VRAM), pipeline barriers, and pre-compiled SPIR-V shaders.
 - 🌊 **Continuous Aerial Cascade & Multi-Tier Restitution Scattering:** 16-sphere multi-tier dynamic cascade staggered vertically up to $60\,\text{m}$ with boosted coefficient of restitution ($\epsilon = 0.82$, conserving $67.2\%$ kinetic energy per bounce). Interactive Continuous Aerial Cascade Mode (`C` key toggle and ImGui telemetry controls) injecting perpetual kinetic energy, multi-frequency physical dispersion, and high-velocity ricochets.
 - 💥 **Physics Destruction & Dynamic Constraints:** 4 distinct physical presets including a 34-block Jenga demolition tower, a suspended wrecking ball pendulum, rolling compound shapes, and a 500-rigid-body stress test.
+- ⚙️ **Selectable CPU/GPU Physics:** Choose the backend in the in-engine Cascade Simulation panel or start the desktop app with `--gpu-physics`. Bullet's OpenCL rigid-body pipeline steps supported multi-body spheres, boxes, cylinders, capsules, convex hulls, and compounds; heightfield terrain is registered with the pipeline and receives a CPU-side penetration correction to prevent tunneling. On Android, Bullet3 CLEW staging is conditional and optional: it is enabled only when the `Bullet3OpenCL_clew` target is available and uses the platform loader for `libOpenCL.so`; CPU Bullet remains the fallback when unavailable. World gravity and material properties (friction and restitution) are synchronized on every GPU step. Worlds with 64 or more collision objects use an intentional **large-world CPU fallback** for performance policy, not because the scene is unsupported. Genuine unsupported cases—including constraints, kinematic bodies, per-body gravity, pending forces, and unsupported shapes—fall back to CPU and are reported separately as unsupported; the UI reports 64+ body worlds as `Large world (64+ bodies): CPU fallback active`.
 - 🎯 **Tactile Raycast Manipulation & Projectiles:** 3D unprojected mouse raycast picking with dynamic `btPoint2PointConstraint` dragging; camera-launched cannonballs ($35\,\text{m/s}$) with continuous collision detection (`setCcdMotionThreshold`) to prevent tunneling.
 - ✨ **Dynamic Impact Particle Sparks:** High-impulse physics collision events and projectile impacts generate dynamic particle sparks with kinetic velocity, gravity, drag, and alpha fading.
 - ☀️ **Real-Time Directional Soft Shadows ($3\times3$ PCF):** $2048\times2048$ depth FBO, front-face culling to eliminate shadow acne, slope-scaled depth bias ($\text{bias} = \max(0.005 \cdot (1 - \mathbf{n} \cdot \mathbf{l}), 0.0005)$), and 9-tap Percentage-Closer Filtering.
 - 📊 **In-Engine Dear ImGui Telemetry HUD:** Real-time frametime profiler graph, active rigid body counter, culled vs rendered mesh statistics, and interactive sliders for gravity, restitution, friction coefficients, and simulation time-scale ($0.1\times$ to $2.0\times$).
 - 🔄 **Non-Crashing Atomic Shader Hot-Reloading:** File-based shaders (`standard.vert/frag`, `shadow.vert/frag`) reload dynamically (`R` key) with staging compilation and syntax error validation that preserves active shaders on errors.
 - 🛡️ **Engine-Wide Continuous Collision Detection (CCD) & Sub-Surface Containment:** Swept-sphere continuous collision detection configured across all dynamic rigid bodies (`setCcdMotionThreshold`, `setCcdSweptSphereRadius`), static body invariance eliminating teleportation defects, and real-time floor containment verification (`getFloorTunnelingCount()`) mathematically proven to eliminate floor tunneling and subterranean penetration under terminal velocities.
+- ⛰️ **Heightfield Terrain & Contour-Matched Materials:** $121\times121$ `btHeightfieldTerrainShape` from `terrain_heightmap.png` (procedural fallback if the PNG is missing), with rendered triangles and Bullet raycasts sharing the same quad diagonal. Rayleigh horizon fog on GL2, GL3, and Vulkan. Custom props: crystal, boulder, rook, and glider convex hulls, plus an 8-sphere compound torus.
 - 🛡️ **Modern C++20 RAII & Memory Arena:** Strict ownership via `std::unique_ptr`, 5 core C++20 concepts (`RenderBackend`, `SpatialEntity`, `BoundingVolume`, `CollisionReceiver`, `LinearMemoryResource`), and a 64-byte cache-aligned linear `MemoryArena` with RAII `ArenaScope` marker rewinding.
 
 ---
@@ -182,6 +184,14 @@ Run all 10 unit test suites covering math, camera, frustum, scene graph, asset m
 
 ```powershell
 ctest --test-dir build -C Debug --output-on-failure
+```
+
+For a manual CPU/GPU physics timing comparison, build and run the benchmark
+with an optional body count and measured step count:
+
+```powershell
+cmake --build build --config Release --target physics_performance_benchmark
+.\build\tests\Release\physics_performance_benchmark.exe 500 60
 ```
 
 Direct executable run from assets directory:

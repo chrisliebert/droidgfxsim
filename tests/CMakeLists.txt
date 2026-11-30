@@ -28,6 +28,10 @@ target_link_libraries(unit_tests PRIVATE droidgfxsim_core)
 target_include_directories(unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(unit_tests PRIVATE cxx_std_20)
 
+add_executable(physics_performance_benchmark physics_performance_benchmark.cc)
+target_link_libraries(physics_performance_benchmark PRIVATE droidgfxsim_core)
+target_compile_features(physics_performance_benchmark PRIVATE cxx_std_20)
+
 if(Vulkan_FOUND OR DROIDGFXSIM_HAS_VULKAN)
     target_compile_definitions(unit_tests PRIVATE DROIDGFXSIM_HAS_VULKAN=1)
     if(TARGET Vulkan::Vulkan)
@@ -45,6 +49,20 @@ add_test(
     COMMAND unit_tests
     WORKING_DIRECTORY "${PROJECT_ROOT}/app/src/main/assets"
 )
+
+if(TARGET Bullet3OpenCL_clew)
+    add_executable(bullet_opencl_gpu_test test_bullet_opencl.cc)
+    target_compile_definitions(bullet_opencl_gpu_test PRIVATE B3_USE_CLEW=1)
+    target_link_libraries(bullet_opencl_gpu_test PRIVATE droidgfxsim_core)
+    add_test(
+        NAME bullet_opencl_gpu_test
+        COMMAND bullet_opencl_gpu_test
+    )
+    set_tests_properties(bullet_opencl_gpu_test PROPERTIES
+        SKIP_RETURN_CODE 77
+        WORKING_DIRECTORY "${PROJECT_ROOT}/app/src/main/assets"
+    )
+endif()
 
 add_custom_target(run_tests
     COMMAND unit_tests

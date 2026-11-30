@@ -93,7 +93,13 @@ if(NOT ANDROID AND NOT EMSCRIPTEN AND NOT IOS)
 endif()
 
 # Dependency: Bullet Physics (submodule or FetchContent)
-set(BUILD_BULLET3 OFF CACHE BOOL "Disable Bullet3 target" FORCE)
+if(ANDROID)
+    set(BUILD_BULLET3 ON CACHE BOOL "Enable Bullet3 OpenCL support on Android" FORCE)
+elseif(NOT EMSCRIPTEN AND NOT IOS)
+    set(BUILD_BULLET3 ON CACHE BOOL "Enable Bullet3 OpenCL support on desktop" FORCE)
+else()
+    set(BUILD_BULLET3 OFF CACHE BOOL "Disable Bullet3 target" FORCE)
+endif()
 set(BUILD_UNIT_TESTS OFF CACHE BOOL "Disable Bullet unit tests" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static Bullet libs" FORCE)
 set(BUILD_CPU_DEMOS OFF CACHE BOOL "Disable Bullet demos" FORCE)
@@ -118,6 +124,30 @@ else()
     )
     FetchContent_MakeAvailable(bullet3)
     set(BULLET_INCLUDE_DIRS "${bullet3_SOURCE_DIR}/src")
+endif()
+
+if(MSVC)
+    foreach(BULLET_TARGET Bullet2FileLoader Bullet3Common Bullet3Collision Bullet3Dynamics
+                         Bullet3Geometry Bullet3OpenCL_clew BulletCollision BulletDynamics
+                         BulletInverseDynamics BulletSoftBody LinearMath)
+        if(TARGET ${BULLET_TARGET})
+            target_compile_options(${BULLET_TARGET} PRIVATE
+                /W3
+                /wd4018
+                /wd4100
+                /wd4201
+                /wd4244
+                /wd4267
+                /wd4389
+                /wd4456
+                /wd4457
+                /wd4459
+                /wd4701
+                /wd4702
+                /wd4756
+            )
+        endif()
+    endforeach()
 endif()
 
 # Dependency: Dear ImGui (Docking / C++20)
@@ -208,7 +238,7 @@ endif()
 if(EXISTS "${PROJECT_ROOT}/native/src/graphics/shadow_map.cc")
     list(APPEND CORE_SOURCES "${PROJECT_ROOT}/native/src/graphics/shadow_map.cc")
 endif()
-if(EXISTS "${PROJECT_ROOT}/native/src/graphics/vulkan_renderer.cc")
+if(Vulkan_FOUND AND EXISTS "${PROJECT_ROOT}/native/src/graphics/vulkan_renderer.cc")
     list(APPEND CORE_SOURCES "${PROJECT_ROOT}/native/src/graphics/vulkan_renderer.cc")
 endif()
 if(EXISTS "${PROJECT_ROOT}/native/src/graphics/particle_system.cc")
@@ -230,6 +260,10 @@ if(EXISTS "${PROJECT_ROOT}/native/src/physics/terrain.cc")
 endif()
 
 add_library(droidgfxsim_core STATIC ${CORE_SOURCES})
+
+if(MSVC)
+    target_compile_options(droidgfxsim_core PRIVATE /wd4100 /wd4201)
+endif()
 
 target_include_directories(droidgfxsim_core PUBLIC
     "${PROJECT_ROOT}/native/include"
@@ -269,6 +303,19 @@ if(NOT ANDROID)
         BulletCollision
         LinearMath
     )
+    if(TARGET Bullet3OpenCL_clew)
+        target_compile_definitions(droidgfxsim_core PRIVATE
+            B3_USE_CLEW=1
+            DROIDGFXSIM_HAS_BULLET3_OPENCL=1
+        )
+        target_link_libraries(droidgfxsim_core PUBLIC
+            Bullet3OpenCL_clew
+            Bullet3Collision
+            Bullet3Common
+            Bullet3Dynamics
+            Bullet3Geometry
+        )
+    endif()
     if(TARGET imgui)
         target_link_libraries(droidgfxsim_core PUBLIC imgui)
     endif()
@@ -291,6 +338,20 @@ else()
         BulletCollision
         LinearMath
     )
+    if(TARGET Bullet3OpenCL_clew)
+        target_compile_definitions(droidgfxsim_core PRIVATE
+            B3_USE_CLEW=1
+            DROIDGFXSIM_HAS_BULLET3_OPENCL=1
+        )
+        target_link_libraries(droidgfxsim_core PRIVATE
+            Bullet3OpenCL_clew
+            Bullet3Collision
+            Bullet3Common
+            Bullet3Dynamics
+            Bullet3Geometry
+            ${CMAKE_DL_LIBS}
+        )
+    endif()
 endif()
 
 # Desktop executable

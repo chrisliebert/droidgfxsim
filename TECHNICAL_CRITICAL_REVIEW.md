@@ -445,9 +445,27 @@ Under sustained aerial cascade and projectile interaction:
 - **Interactive Testing Framework Sub-Surface Defect Inspection:** Enhanced `.agents/skills/interactive-testing/scripts/interactive_visual_test.py` and `analyze_captures.py` to pipe engine logs to `app_stdout.log`, evaluate ground-plane contact stability via dedicated downward-pitch camera trajectory, flag `defect_floor_tunneling`, and enforce strict test failure on any floor breach. Confirmed 0 floor tunneling events across 35s live testing (100% PASS, 92.3% DYNAMIC_ACTION).
 - **Automated Regression Suite (Test 10):** Engineered 600-step containment verification in `tests/test_physics.cc` proving 0 floor tunneling events under both base scene relaxation and sustained continuous cascading feeds, alongside exact static position preservation of `Arena_Floor` at $(0, -50, 0)$.
 
+### Polish 13: Heightfield Terrain, Visual-Collision Parity & Custom Collision Primitives
+- **Cross-Platform Terrain Module Staging:** `terrain.cc` is appended to Desktop, Android NDK, WebAssembly, and iOS source lists only when the file exists, so a missing module cannot break configure on any target.
+- **121×121 Heightfield:** `data.xml` loads `terrain_heightmap.png` at `width=121`, `length=121`, `scale_x=scale_z=0.75`, height range $[-1.5, 24.0]\,\text{m}$. `HeightmapTerrain::loadFromPNG` bilinear-resamples mismatched PNGs and falls back to `evalAnalyticalHeight` (slope, twin ravines, side walls, crate-clearing blend) when the asset is missing.
+- **Bullet Shape & Static Origin:** `createCollisionShape()` builds `btHeightfieldTerrainShape` with up-axis $Y$, `flipQuadEdges=false`, local scale $(s_x, 1, s_z)$, and a 16-cell accelerator. The static body origin is the height midpoint $Y = 0.5(\min+\max) = 11.25\,\text{m}$, so the rendered mesh and the collision field share one vertical datum. Legacy flat nodes `Arena_Floor`, `Upper_Platform`, `Ramp_Left`, and `Ramp_Right` are detached while the heightfield is active.
+- **Visual / Raycast Parity:** `getHeightAt` uses the same diagonal split as Bullet (`u+v \le 1` vs the opposite triangle). Test 11 raycasts a dense grid from $Y=50$ to $Y=-20$ and requires $|h_{\text{query}} - h_{\text{hit}}| \le 2\times10^{-3}\,\text{m}$. Spheres dropped on the facing slope stay above the surface by about one radius and roll downhill ($+\Delta Z$, $-\Delta Y$).
+- **Stack-Safe Bounding Sphere:** A $121\times121$ grid is 14,641 vertices. Welzl is run on directional extrema (at most a small outlier refill), not a 14,641-frame recursion, so the terrain node still gets a culling sphere on a 1 MB thread stack.
+- **Custom Props:** `Prop_Crystal`, `Prop_Boulder`, `Prop_Rook`, and `Prop_Glider` use child-space convex hulls. `Prop_Torus` is a `btCompoundShape` of 8 spheres on a major radius $0.72\,\text{m}$ and minor radius $0.24\,\text{m}$. Materials `MaterialGold`, `MaterialRuby`, `MaterialRock`, and `MaterialTerrain` are bound in `models.mtl`.
+- **Rayleigh Horizon Fog:** GL2 and GL3 mix lit color toward $(0.55, 0.68, 0.82)$ with `smoothstep(48, 120, dist)`. The Vulkan fragment shader uses the same fog color.
+- **Containment Retarget:** With terrain active, `getFloorTunnelingCount()` uses a $43\,\text{m}$ horizontal bound and flags bodies more than $0.5\,\text{m}$ below `getTerrainHeightAt`. Test 10 now asserts `Arena_Terrain` stays static at $Y = 11.25\,\text{m}$ across 600 steps with zero tunneling. Debris and cannonball spawns are lifted onto the heightfield instead of a flat $Y=0$ floor.
+
 ---
 
-## 4. Final Project Health Scorecard (18 Verification Boards)
+### Bullet/Adreno GPU Physics Continuation
+- **Conditional Android staging:** Android builds compile and link Bullet3 CLEW staging only when the `Bullet3OpenCL_clew` target is available; the CLEW loader resolves `libOpenCL.so` on Android. CLEW staging is optional, and CPU Bullet remains active when it is unavailable.
+- **Dynamic state synchronization:** Each attempted GPU step copies the world gravity and current rigid-body friction/restitution values into the Bullet3 pipeline before stepping. GPU body state is read back into Bullet after the step.
+- **Large-world performance policy:** Worlds containing at least 64 collision objects remain on CPU as an intentional large-world performance fallback, not as scene incompatibility. The UI therefore distinguishes `Large world (64+ bodies): CPU fallback active` from genuinely unsupported scenes, which report `Scene unsupported by GPU; fallback active: CPU`. Both 64-body and 500-body Adreno benchmark runs consistently report `GPU_FALLBACK_CPU` with `GPU_active=false`; benchmark timing varies between runs and is used to classify fallback behavior, not to claim a GPU speedup.
+- **Environment caveat:** Android Gradle could not be run locally because JDK/SDK were not present and `JAVA_HOME` was absent. This update makes no claim of Android runtime validation.
+
+---
+
+## 4. Final Project Health Scorecard (19 Verification Boards)
 
 | Dimension | Initial (2017) | Final Defense (2026) | Evidence |
 | :--- | :---: | :---: | :--- |
@@ -455,7 +473,7 @@ Under sustained aerial cascade and projectile interaction:
 | **Differential Geometry & Topology** | D | **A+** | 3,048 inverted faces corrected to CCW; 100% normal-winding alignment; back-face culling artifacts eliminated. |
 | **Signal Processing & Texturing** | F | **A+** | Seamless 1024x1024 textures; trilinear mipmap filtering (`GL_LINEAR_MIPMAP_LINEAR`); Nyquist limit respected. |
 | **Lighting & Shaders** | D+ | **A+** | Blinn-Phong specular highlights; angled sunlight vector; daylight Rayleigh clear color; GL2/GL3 full parity. |
-| **Collision Geometry & Physics Kinematics** | F | **A+** | Convex hull double-centering eliminated; child-space hull accumulation verified; +5.0m gravitational potential energy drop verified; engine-wide CCD active. |
+| **Collision Geometry & Physics Kinematics** | F | **A+** | Convex hull double-centering eliminated; child-space hull accumulation verified; +5.0m gravitational potential energy drop verified; engine-wide CCD active; 121×121 heightfield with 2e-3 m raycast parity. |
 | **Non-Linear Dynamics & Kinetic Cascade** | F | **A+** | Steady laminar chute cascade; attenuated restitution ($\epsilon \le 0.28$); continuous non-exploding debris feed; static body invariance; 0 floor tunneling across 600 steps. |
 | **Memory Safety & Thread Architecture** | D | **A+** | Virtual destructors on all nodes; zero PhysicsNode leaks; RapidXML heap allocation; O(1) stack sibling iteration; 8 MB stack headroom; zero crashes. |
 | **Concurrency & Lifecycle** | C | **A** | Fixed timestep accumulator; clean restart without resource leaks. |

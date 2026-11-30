@@ -154,6 +154,7 @@ def main():
     parser.add_argument("--output-dir", default=None, help="Output directory")
     parser.add_argument("--no-build", action="store_true", help="Skip build step")
     parser.add_argument("--vulkan", action="store_true", help="Launch desktop_app with Vulkan renderer")
+    parser.add_argument("--gpu-physics", action="store_true", help="Launch desktop_app with GPU physics selected")
     args = parser.parse_args()
 
     project_root = Path(__file__).resolve().parents[4]
@@ -183,6 +184,8 @@ def main():
     cmd = [str(exe_path)]
     if args.vulkan:
         cmd.append("--vulkan")
+    if args.gpu_physics:
+        cmd.append("--gpu-physics")
 
     print(f"Starting droidgfxsim with command: {' '.join(cmd)}...")
     assets_dir = project_root / "app" / "src" / "main" / "assets"

@@ -19,7 +19,7 @@ set(GLM_INCLUDE_DIRS "${ROOT_LOCATION}/dependencies/glm")
 set(TINYOBJLOADER_INCLUDE_DIRS "${ROOT_LOCATION}/dependencies/tinyobjloader")
 
 # Bullet Physics via submodule or FetchContent
-set(BUILD_BULLET3 OFF CACHE BOOL "" FORCE)
+set(BUILD_BULLET3 ON CACHE BOOL "" FORCE)
 set(BUILD_UNIT_TESTS OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(BUILD_CPU_DEMOS OFF CACHE BOOL "" FORCE)
@@ -91,3 +91,20 @@ target_link_libraries(glappjni PRIVATE
     BulletCollision
     LinearMath
 )
+
+if(TARGET Bullet3OpenCL_clew)
+    target_compile_definitions(glappjni PRIVATE
+        B3_USE_CLEW=1
+        DROIDGFXSIM_HAS_BULLET3_OPENCL=1
+    )
+    target_link_libraries(glappjni PRIVATE
+        Bullet3OpenCL_clew
+        Bullet3Collision
+        Bullet3Common
+        Bullet3Dynamics
+        Bullet3Geometry
+    )
+    if(CMAKE_DL_LIBS)
+        target_link_libraries(glappjni PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+endif()

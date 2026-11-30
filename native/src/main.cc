@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <utility>
 
 #define DESKTOP_APP 1
 #include "application/application.h"
@@ -42,6 +43,20 @@ ParticleSystem particle_system;
 #if defined(DROIDGFXSIM_ENABLE_VULKAN)
 static VulkanRenderer* g_vk_renderer = nullptr;
 #endif
+
+bool physicsGpuAvailable(const Simulation* simulation) {
+	return simulation && simulation->isGPUPhysicsAvailable();
+}
+
+bool physicsGpuActive(const Simulation* simulation) {
+	return simulation && simulation->isGPUPhysicsActive();
+}
+
+void setPhysicsBackend(Simulation* simulation, bool use_gpu) {
+	if (simulation) {
+		simulation->setPhysicsBackend(use_gpu);
+	}
+}
 
 static void syncVulkanSceneResources() {
 #if defined(DROIDGFXSIM_ENABLE_VULKAN)
@@ -301,6 +316,47 @@ static void renderImGuiWidgets(double frame_time, bool& reset_vk_cache) {
 	ImGui::Checkbox("Continuous Cascade (C)", &application->cascade_mode_active);
 	ImGui::SliderFloat("Spawn Rate", &application->cascade_spawn_rate, 0.5f, 100.0f, "%.1f obj/s", ImGuiSliderFlags_Logarithmic);
 	ImGui::SliderInt("Pool Limit", &application->max_debris_pool, 20, 250, "%d objs");
+	ImGui::Separator();
+	ImGui::TextUnformatted("Physics Backend");
+	if (application->simulation) {
+		static int physics_backend_selection = -1;
+		if (physics_backend_selection < 0) {
+			physics_backend_selection = application->simulation->getBackend() ==
+					PhysicsBackend::GPU ? 1 : 0;
+		}
+		const bool gpu_available = physicsGpuAvailable(application->simulation);
+
+		if (ImGui::RadioButton("CPU", physics_backend_selection == 0)) {
+			physics_backend_selection = 0;
+			setPhysicsBackend(application->simulation, false);
+		}
+		ImGui::SameLine();
+		if (ImGui::RadioButton("GPU", physics_backend_selection == 1)) {
+			physics_backend_selection = 1;
+			setPhysicsBackend(application->simulation, true);
+		}
+
+		if (gpu_available) {
+			if (physicsGpuActive(application->simulation)) {
+				ImGui::TextUnformatted("Active: GPU");
+			} else if (physics_backend_selection == 1) {
+				if (application->getRigidBodyCount() >= kGpuPhysicsConservativeBodyFallbackThreshold) {
+					ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
+						"Large world (64+ bodies): CPU fallback active");
+				} else {
+					ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
+						"Scene unsupported by GPU; fallback active: CPU");
+				}
+			} else {
+				ImGui::TextUnformatted("Active: CPU");
+			}
+		} else if (physics_backend_selection == 1) {
+			ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
+				"GPU unavailable; fallback active: CPU");
+		} else {
+			ImGui::TextUnformatted("Active: CPU");
+		}
+	}
 	if (ImGui::Button("Pour Wave (20)")) {
 		application->spawnSummitWave(20);
 	}
@@ -369,11 +425,13 @@ int main(int argc, char** argv) {
 	bool force_gl2 = false;
 	bool force_gl3 = false;
 	bool force_vulkan = false;
+	bool force_gpu_physics = false;
 
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--gl2") == 0) force_gl2 = true;
 		if (strcmp(argv[i], "--gl3") == 0) force_gl3 = true;
 		if (strcmp(argv[i], "--vulkan") == 0) force_vulkan = true;
+		if (strcmp(argv[i], "--gpu-physics") == 0) force_gpu_physics = true;
 		if (strcmp(argv[i], "--headless") == 0) headless = true;
 	}
 
@@ -431,6 +489,12 @@ int main(int argc, char** argv) {
 					}
 					application = new Application();
 					assert(application);
+					if (force_gpu_physics && application->simulation) {
+						application->simulation->setPhysicsBackend(true);
+						if (!application->simulation->isGPUPhysicsAvailable()) {
+							LOGI("[WARNING] --gpu-physics requested, but no GPU physics device is available; using CPU.");
+						}
+					}
 
 					if (using_vulkan) {
 #if defined(DROIDGFXSIM_ENABLE_VULKAN)
