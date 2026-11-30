@@ -340,8 +340,13 @@ static void renderImGuiWidgets(double frame_time, bool& reset_vk_cache) {
 			if (physicsGpuActive(application->simulation)) {
 				ImGui::TextUnformatted("Active: GPU");
 			} else if (physics_backend_selection == 1) {
-				ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
-					"Scene unsupported by GPU; fallback active: CPU");
+				if (application->getRigidBodyCount() >= kGpuPhysicsConservativeBodyFallbackThreshold) {
+					ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
+						"Large world (64+ bodies): CPU fallback active");
+				} else {
+					ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
+						"Scene unsupported by GPU; fallback active: CPU");
+				}
 			} else {
 				ImGui::TextUnformatted("Active: CPU");
 			}

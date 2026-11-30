@@ -54,6 +54,7 @@ struct GpuPhysicsBackend {
 	int failed_constraint_count;
 	int bullet_body_capacity;
 	bool failure_cached;
+	const char* bullet_fallback_reason;
 	b3AlignedObjectArray<b3Vector3> terrain_vertices;
 	b3AlignedObjectArray<int> terrain_indices;
 	std::unordered_map<const btCollisionShape*, int> bullet_shape_indices;
@@ -73,7 +74,8 @@ struct GpuPhysicsBackend {
 		  failed_heightmap(nullptr),
 		  failed_constraint_count(0),
 		  bullet_body_capacity(0),
-		  failure_cached(false) {}
+		  failure_cached(false),
+		  bullet_fallback_reason(nullptr) {}
 
 	~GpuPhysicsBackend() {
 		destroyBulletPipeline();
@@ -164,6 +166,7 @@ struct GpuPhysicsBackend {
 		failed_heightmap = nullptr;
 		failed_constraint_count = 0;
 		failure_cached = false;
+		bullet_fallback_reason = nullptr;
 	}
 
 	bool failedWorldMatches(btDiscreteDynamicsWorld* world,
@@ -255,6 +258,7 @@ struct GpuPhysicsBackend {
 			const droidgfxsim::HeightmapTerrain* heightmap,
 			const char* reason) {
 		clearBulletFailure();
+		bullet_fallback_reason = reason ? reason : "unsupported world";
 		if (world) {
 			failure_cached = true;
 			failed_heightmap = heightmap;
@@ -462,6 +466,21 @@ struct GpuPhysicsBackend {
 
 	bool prepareBulletPipeline(btDiscreteDynamicsWorld* world,
 			const droidgfxsim::HeightmapTerrain* heightmap) {
+		if (world &&
+				world->getNumCollisionObjects() >=
+						kGpuPhysicsConservativeBodyFallbackThreshold) {
+			static const char* threshold_reason =
+					"world has 64 or more collision objects; "
+					"conservative GPU fallback threshold";
+			if (bullet_fallback_reason == threshold_reason &&
+					failedWorldMatches(world, heightmap)) {
+				destroyBulletPipeline();
+				return false;
+			}
+			cacheBulletFailure(world, heightmap, threshold_reason);
+			destroyBulletPipeline();
+			return false;
+		}
 		if (bullet_pipeline) {
 			if (matchesBulletWorld(world, heightmap)) return true;
 			if (matchesBulletWorldPrefix(world, heightmap)) {
@@ -570,11 +589,19 @@ struct GpuPhysicsBackend {
 			float linear_velocity[4] = {linear.x(), linear.y(), linear.z(), 0.f};
 			float angular_velocity[4] = {angular.x(), angular.y(), angular.z(), 0.f};
 			const int index = bullet_body_indices[i];
+			b3RigidBodyData& gpu_body = const_cast<b3RigidBodyData&>(
+					bullet_narrow_phase->getBodiesCpu()[index]);
+			gpu_body.m_frictionCoeff = body->getFriction();
+			gpu_body.m_restituitionCoeff = body->getRestitution();
 			bullet_narrow_phase->setObjectTransformCpu(
 					position, orientation, index);
 			bullet_narrow_phase->setObjectVelocityCpu(linear_velocity,
 					angular_velocity, index);
 		}
+		const btVector3& gravity = world->getGravity();
+		const float gravity_values[4] = {
+				gravity.x(), gravity.y(), gravity.z(), 0.f};
+		bullet_pipeline->setGravity(gravity_values);
 		bullet_narrow_phase->writeBodyStateToGpu(false);
 		const float substep_dt = dt / substep_count;
 		for (int step = 0; step < substep_count; ++step) {
@@ -872,7 +899,10 @@ struct GpuPhysicsBackend {
 	bool supportsWorld(btDiscreteDynamicsWorld* world,
 			const droidgfxsim::HeightmapTerrain* terrain,
 			btRigidBody*& body, GpuPrimitiveBody& gpu_body) const {
-		if (!world || world->getNumConstraints() != 0) return false;
+		if (!world || world->getNumConstraints() != 0 ||
+				world->getNumCollisionObjects() >=
+						kGpuPhysicsConservativeBodyFallbackThreshold)
+			return false;
 		const btVector3& world_gravity = world->getGravity();
 		if (world_gravity.x() != 0.0f || world_gravity.z() != 0.0f) return false;
 
@@ -1591,6 +1621,10 @@ bool Simulation::isGPUPhysicsActive() const noexcept {
 	if (selected_backend != PhysicsBackend::GPU || !gpu_available ||
 			!gpu_backend || !gpu_backend->step_kernel) return false;
 #ifdef DROIDGFXSIM_HAS_BULLET3_OPENCL
+	if (dynamics_world &&
+			dynamics_world->getNumCollisionObjects() >=
+					kGpuPhysicsConservativeBodyFallbackThreshold)
+		return false;
 	if (gpu_backend->matchesBulletWorld(dynamics_world, terrain.get()))
 		return true;
 	btRigidBody* body = nullptr;

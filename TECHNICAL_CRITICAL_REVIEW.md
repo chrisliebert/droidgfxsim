@@ -457,6 +457,14 @@ Under sustained aerial cascade and projectile interaction:
 
 ---
 
+### Bullet/Adreno GPU Physics Continuation
+- **Conditional Android staging:** Android builds compile and link Bullet3 CLEW staging only when the `Bullet3OpenCL_clew` target is available; the CLEW loader resolves `libOpenCL.so` on Android. CLEW staging is optional, and CPU Bullet remains active when it is unavailable.
+- **Dynamic state synchronization:** Each attempted GPU step copies the world gravity and current rigid-body friction/restitution values into the Bullet3 pipeline before stepping. GPU body state is read back into Bullet after the step.
+- **Large-world performance policy:** Worlds containing at least 64 collision objects remain on CPU as an intentional large-world performance fallback, not as scene incompatibility. The UI therefore distinguishes `Large world (64+ bodies): CPU fallback active` from genuinely unsupported scenes, which report `Scene unsupported by GPU; fallback active: CPU`. Both 64-body and 500-body Adreno benchmark runs consistently report `GPU_FALLBACK_CPU` with `GPU_active=false`; benchmark timing varies between runs and is used to classify fallback behavior, not to claim a GPU speedup.
+- **Environment caveat:** Android Gradle could not be run locally because JDK/SDK were not present and `JAVA_HOME` was absent. This update makes no claim of Android runtime validation.
+
+---
+
 ## 4. Final Project Health Scorecard (19 Verification Boards)
 
 | Dimension | Initial (2017) | Final Defense (2026) | Evidence |

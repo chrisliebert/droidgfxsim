@@ -93,7 +93,9 @@ if(NOT ANDROID AND NOT EMSCRIPTEN AND NOT IOS)
 endif()
 
 # Dependency: Bullet Physics (submodule or FetchContent)
-if(NOT ANDROID AND NOT EMSCRIPTEN AND NOT IOS)
+if(ANDROID)
+    set(BUILD_BULLET3 ON CACHE BOOL "Enable Bullet3 OpenCL support on Android" FORCE)
+elseif(NOT EMSCRIPTEN AND NOT IOS)
     set(BUILD_BULLET3 ON CACHE BOOL "Enable Bullet3 OpenCL support on desktop" FORCE)
 else()
     set(BUILD_BULLET3 OFF CACHE BOOL "Disable Bullet3 target" FORCE)
@@ -336,6 +338,20 @@ else()
         BulletCollision
         LinearMath
     )
+    if(TARGET Bullet3OpenCL_clew)
+        target_compile_definitions(droidgfxsim_core PRIVATE
+            B3_USE_CLEW=1
+            DROIDGFXSIM_HAS_BULLET3_OPENCL=1
+        )
+        target_link_libraries(droidgfxsim_core PRIVATE
+            Bullet3OpenCL_clew
+            Bullet3Collision
+            Bullet3Common
+            Bullet3Dynamics
+            Bullet3Geometry
+            ${CMAKE_DL_LIBS}
+        )
+    endif()
 endif()
 
 # Desktop executable

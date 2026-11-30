@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <string>
 #include <vector>
 
 // Derived test harness to expose protected Simulation methods and provide
@@ -1161,6 +1162,109 @@ int runPhysicsTests() {
                 btTransform transform;
                 sim.rigid_bodies["GpuSphere"]->getMotionState()->getWorldTransform(transform);
                 ASSERT_TRUE(transform.getOrigin().y() < 10.0f);
+            }
+            {
+                auto simulateGravityAndMaterialSync = [&](bool use_gpu) {
+                    PhysicsTestSimulation sim;
+                    sim.setPhysicsBackend(use_gpu);
+                    sim.dynamics_world->setGravity(
+                            btVector3(0.0f, -10.0f, 0.0f));
+
+                    scenegraph::TransformNode sphere_node;
+                    sphere_node.name = "GpuSyncSphere";
+                    sphere_node.matrix = glm::translate(glm::mat4(1.0f),
+                            glm::vec3(0.0f, 10.0f, 0.0f));
+                    sim.addPhysicsSphereNode(&sphere_node, 1.0f, 0.5f);
+                    btRigidBody* sphere =
+                            sim.rigid_bodies["GpuSyncSphere"];
+
+                    sim.step();
+                    if (use_gpu)
+                        ASSERT_TRUE(sim.isGPUPhysicsActive());
+
+                    sim.dynamics_world->setGravity(
+                            btVector3(0.0f, -2.0f, 0.0f));
+                    sphere->setRestitution(0.90f);
+                    sphere->setFriction(0.05f);
+                    sphere->setRollingFriction(0.0f);
+                    sphere->setSpinningFriction(0.0f);
+                    sphere->setDamping(0.0f, 0.0f);
+
+                    ASSERT_NEAR(sim.dynamics_world->getGravity().y(),
+                            -2.0f, 1e-4f);
+                    ASSERT_NEAR(sphere->getRestitution(), 0.90f, 1e-4f);
+                    ASSERT_NEAR(sphere->getFriction(), 0.05f, 1e-4f);
+                    if (use_gpu)
+                        ASSERT_TRUE(sim.isGPUPhysicsActive());
+
+                    for (int step = 1; step < 61; ++step)
+                        sim.step();
+                    if (use_gpu)
+                        ASSERT_TRUE(sim.isGPUPhysicsActive());
+
+                    btTransform transform;
+                    sphere->getMotionState()->getWorldTransform(transform);
+                    return btVector3(transform.getOrigin().y(),
+                            sphere->getLinearVelocity().y(),
+                            sphere->getLinearVelocity().x());
+                };
+
+                const btVector3 cpu_sync_state =
+                        simulateGravityAndMaterialSync(false);
+                const btVector3 gpu_sync_state =
+                        simulateGravityAndMaterialSync(true);
+                ASSERT_NEAR(gpu_sync_state.x(), cpu_sync_state.x(), 2.0f);
+                ASSERT_NEAR(gpu_sync_state.y(), cpu_sync_state.y(), 1.5f);
+                ASSERT_NEAR(gpu_sync_state.z(), cpu_sync_state.z(), 1.5f);
+            }
+            {
+                struct HighBodyResult {
+                    btVector3 origin;
+                    bool gpu_active;
+                };
+                auto simulateHighBodies = [&](bool use_gpu) {
+                    PhysicsTestSimulation sim;
+                    sim.setPhysicsBackend(use_gpu);
+                    std::vector<scenegraph::TransformNode> nodes(64);
+                    for (int i = 0; i < 64; ++i) {
+                        scenegraph::TransformNode& node = nodes[i];
+                        node.name = "GpuHighBody" + std::to_string(i);
+                        const int column = i % 8;
+                        const int row = i / 8;
+                        node.matrix = glm::translate(glm::mat4(1.0f),
+                                glm::vec3((column - 3.5f) * 1.1f,
+                                        10.0f, (row - 3.5f) * 1.1f));
+                        sim.addPhysicsSphereNode(&node, 1.0f, 0.5f);
+                    }
+                    for (int step = 0; step < 30; ++step)
+                        sim.step();
+
+                    btTransform transform;
+                    sim.rigid_bodies["GpuHighBody0"]->getMotionState()
+                            ->getWorldTransform(transform);
+                    return HighBodyResult{transform.getOrigin(),
+                            sim.isGPUPhysicsActive()};
+                };
+
+                const HighBodyResult cpu_result =
+                        simulateHighBodies(false);
+                const HighBodyResult gpu_result =
+                        simulateHighBodies(true);
+                ASSERT_TRUE(std::isfinite(
+                        static_cast<float>(gpu_result.origin.x())));
+                ASSERT_TRUE(std::isfinite(
+                        static_cast<float>(gpu_result.origin.y())));
+                ASSERT_TRUE(std::isfinite(
+                        static_cast<float>(gpu_result.origin.z())));
+                ASSERT_TRUE(gpu_result.origin.y() < 10.0f);
+
+                if (gpu_result.gpu_active) {
+                    ASSERT_NEAR(gpu_result.origin.y(),
+                            cpu_result.origin.y(), 2.0f);
+                } else {
+                    ASSERT_NEAR(gpu_result.origin.y(),
+                            cpu_result.origin.y(), 1e-3f);
+                }
             }
             {
                 PhysicsTestSimulation sim;

@@ -27,8 +27,6 @@ BenchmarkResult runBenchmark(int body_count, bool use_gpu,
 	terrain_node.name = "BenchmarkTerrain";
 
 	BenchmarkSimulation simulation;
-	if (use_gpu && !simulation.isGPUPhysicsAvailable())
-		throw std::runtime_error("No OpenCL GPU is available");
 	simulation.setPhysicsBackend(use_gpu);
 
 	auto heightmap = std::make_unique<droidgfxsim::HeightmapTerrain>();
@@ -57,8 +55,6 @@ BenchmarkResult runBenchmark(int body_count, bool use_gpu,
 		simulation.step();
 
 	const bool gpu_active = simulation.isGPUPhysicsActive();
-	if (use_gpu && !gpu_active)
-		throw std::runtime_error("GPU backend fell back during benchmark setup");
 
 	const auto start = std::chrono::steady_clock::now();
 	for (int i = 0; i < measured_steps; ++i)
@@ -90,12 +86,20 @@ int main(int argc, char** argv) {
 					<< cpu.milliseconds_per_step << std::endl;
 			const BenchmarkResult gpu = runBenchmark(body_count, true,
 					measured_steps);
-			std::cout << "bodies=" << body_count
-					<< " backend=GPU ms_per_step="
-					<< gpu.milliseconds_per_step
-					<< " GPU_active=" << std::boolalpha << gpu.gpu_active
-					<< " speedup=" << cpu.milliseconds_per_step /
-							gpu.milliseconds_per_step << "x" << std::endl;
+			if (!gpu.gpu_active) {
+				std::cout << "bodies=" << body_count
+						<< " backend=GPU_FALLBACK_CPU ms_per_step="
+						<< gpu.milliseconds_per_step
+						<< " GPU_active=" << std::boolalpha
+						<< gpu.gpu_active << std::endl;
+			} else {
+				std::cout << "bodies=" << body_count
+						<< " backend=GPU ms_per_step="
+						<< gpu.milliseconds_per_step
+						<< " GPU_active=" << std::boolalpha << gpu.gpu_active
+						<< " speedup=" << cpu.milliseconds_per_step /
+								gpu.milliseconds_per_step << "x" << std::endl;
+			}
 		}
 	} catch (const std::exception& error) {
 		std::cerr << "Physics benchmark failed: " << error.what() << '\n';

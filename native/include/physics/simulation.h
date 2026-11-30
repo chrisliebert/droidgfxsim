@@ -22,6 +22,8 @@ enum class PhysicsBackend {
 	GPU
 };
 
+static constexpr int kGpuPhysicsConservativeBodyFallbackThreshold = 64;
+
 struct GpuPhysicsBackend;
 
 typedef struct PhysicsNode {
