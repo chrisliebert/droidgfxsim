@@ -131,6 +131,11 @@
 | T113 | L2 | agent-L2-3 | native/include/graphics/gl2_renderer.h, native/src/graphics/gl2_renderer.cc, native/include/graphics/gl3_renderer.h, native/src/graphics/gl3_renderer.cc | merged | `cmake --build build --config Debug ; if ($?) { cmake --build build --config Release } ; if ($?) { ctest --test-dir build -C Release --output-on-failure }` | Added recursive `parent_model` accumulation/restoration in `GL2SceneGraphRenderer::walk_render` and `GL3SceneGraphRenderer::walk_render` matching `VulkanRenderer`; clean Debug/Release build and CTest `2/2` passed |
 | T114 | L4 | agent-L4-3 | tests/test_wavefront.cc, tests/test_gl_renderer.cc, tests/test_vulkan.cc | merged | `ctest --test-dir build -C Release --output-on-failure ; 35s GL3 + Vulkan interactive visual tests` | Added local-`(0,0,0)` `GeometryNode::center` & `TransformNode` assertions (`test_wavefront.cc`), hierarchical `GL2`/`GL3` transform & live `data.xml` large-pool/low-rate frustum visibility tests (`rendered=47, culled=0`), and `Vulkan` default-scene visibility test (`rendered=45, culled=0`); passed Debug (`76.33s`) & Release (`16.46s`, `13/13` suites) CTest, clean upstream `3.25` compat CTest (`unit_tests` `11.28s`, GPU skip `77`), `30/64/500` benchmarks (`6.591 ms/step` active GPU @ 30; `0.234`/`1.205` CPU fallback @ 64/500), and 35s GL3/Vulkan/GL2/GPU visual PASS (`Culled` `0–3` on start, `0` tunneling) |
 | T115 | L5 | orchestrator | TECHNICAL_CRITICAL_REVIEW.md (delete), README.md, doc/Production_Playbook.md, doc/Architecture.md, doc/Resume_STAR_Bullets.md, BACKLOG.md | merged | `git diff --check ; if ($?) { ctest --test-dir build -C Release --output-on-failure }` | Deleted `TECHNICAL_CRITICAL_REVIEW.md`, synchronized `13/13` unit test suite counts and `T112`–`T114` visibility/transform details across `README.md`, `doc/Architecture.md`, `doc/Resume_STAR_Bullets.md`, and `BACKLOG.md`, verified EOLs and local links, and passed Release CTest `2/2` |
+| T116 | L1 | agent-L1-1 | CMakeLists.txt, .github/workflows/ci.yml, gradle/wrapper/gradle-wrapper.properties, app/src/main/AndroidManifest.xml, app/src/main/cpp/CMakeLists.txt | merged | `.\gradlew.bat --version ; cmake -S . -B build ; ctest --test-dir build -C Release` | Defaulted `GLFW_BUILD_WAYLAND OFF` in `CMakeLists.txt` & `.github/workflows/ci.yml` (`linux-build` + compat step), added `libxext-dev`, `ASAN_OPTIONS=detect_leaks=0` for Xvfb CTest, `"cmake;3.22.1"` for Android, bumped Gradle wrapper 3.3->8.5, removed `package=` & set `android:exported="true"` in `AndroidManifest.xml`, and guarded NDK `__ANDROID__`; `Gradle 8.5` (JDK 17) and cumulative Release build/CTest `2/2` passed |
+| T117 | L2 | agent-L2-1 | native/src/main.cc, native/src/graphics/imgui_overlay.cc, native/src/graphics/vulkan_renderer.cc | merged | `cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure` | Added explicit `<cstdint>` includes (`imgui_overlay.cc`, `vulkan_renderer.cc`) and persistent `desired_gpu_physics` + `syncSimulationPhysicsBackend`/`loadScenePresetWithSync` across preset switches (`1`-`4` keys, ImGui combo) and `0`/`Enter` resets in `main.cc`; MSVC `/W4 /WX`, Clang C++20, and cumulative Release build/CTest `2/2` passed |
+| T118 | L3 | agent-L3-1 | native/src/physics/simulation.cc | merged | `cmake --build build --config Release && ctest --test-dir build -C Release --output-on-failure` | Added `#include <memory>`, guarded `destroyBulletPipeline`/`clearBulletFailure`/`step_kernel` under `DROIDGFXSIM_HAS_BULLET3_OPENCL` for CPU-only/Web/iOS builds, fixed `failedWorldMatches` (`!=` count, world gravity, unsupported body check, transient CCD/OpenCL flag), activated dynamic bodies moved by GPU readback, and applied `unsupportedBulletBodyReason` in `supportsWorld`; Clang/clang-cl 3-mode + cumulative Release build/CTest `2/2` (`16.66s`/`0.74s`) passed |
+| T119 | L4 | agent-L4-1 | tests/test_vulkan.cc, tests/test_physics.cc | merged | `cmake --build build --config Debug && cmake --build build --config Release && ctest --test-dir build -C Release --output-on-failure` | Added `<cstdint>` (`test_vulkan.cc`) and `Test 12` regression cases covering `supportsWorld` parity (`CF_NO_CONTACT_RESPONSE`, `angularFactor`, per-body gravity), empty-world failure cache invalidation, and GPU `ISLAND_SLEEPING` body activation (`test_physics.cc`); passed Clang C++20 patched & CPU-only syntax checks, Debug (`80.75s`+`0.72s`) & Release (`17.72s`+`0.70s`) CTest `2/2`, 4 headless modes, and isolated upstream `3.25` compat CTest (`unit_tests` `12.40s`, GPU test skip `77`, `--headless --gpu-physics` exit `0`) |
+| T120 | L5 | orchestrator | BACKLOG.md | merged | `git diff --check ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure` | Synchronized `T116`–`T120` board rows and detailed implementation specs in `BACKLOG.md`; verified original line endings, `git diff --check` exit `0`, untouched `dependencies/bullet`, and final post-edit Release build + CTest `2/2` pass |
 
 ---
 
@@ -1196,6 +1201,66 @@ Demonstrating both **Android NDK** and **iOS native C++20** in a single engine p
 - **Implementation Details:**
   1. Deleted `TECHNICAL_CRITICAL_REVIEW.md`, synchronized `13/13` unit test suite counts across `README.md` and `doc/Resume_STAR_Bullets.md`, updated `doc/Architecture.md` Section 3.4 with `WavefrontSceneGraphFactory` local-center invariance & hierarchical GL2/GL3 `walk_render()`, and documented `T112`–`T115` in `BACKLOG.md`.
 - **Verification Command:** `git diff --check ; if ($?) { ctest --test-dir build -C Release --output-on-failure }`
+
+---
+
+### T116: Failing CI Matrix Remediation — Linux GLFW/ASan & Android Gradle/Manifest (Lane L1)
+- **Objective:** Resolve GitHub Actions workflow failures on Linux (`Configure CMake` / ASan Xvfb) and Android (`Assemble Android Debug APK`) triggered on `v2` / PR #2.
+- **Files Owned:**
+  - `CMakeLists.txt`
+  - `.github/workflows/ci.yml`
+  - `gradle/wrapper/gradle-wrapper.properties`
+  - `app/src/main/AndroidManifest.xml`
+  - `app/src/main/cpp/CMakeLists.txt`
+- **Implementation Details:**
+  1. Pre-seeded `GLFW_BUILD_WAYLAND OFF` in `CMakeLists.txt` before `dependencies/glfw` (3.5.1), added `libxext-dev` (XShape) and `-DGLFW_BUILD_WAYLAND=OFF` in `.github/workflows/ci.yml` (`Configure CMake` and `Upstream Bullet 3.25 Compatibility Build & Test`), and set `ASAN_OPTIONS=detect_leaks=0` for `Run CTest with Xvfb` under `clang-16-asan`.
+  2. Upgraded `gradle/wrapper/gradle-wrapper.properties` from `gradle-3.3-all.zip` to `gradle-8.5-bin.zip` for AGP `8.2.2` + JDK 17, explicitly installed `"cmake;3.22.1"` in Android SDK setup, removed deprecated `package="com.android.glappjni"` and added `android:exported="true"` in `app/src/main/AndroidManifest.xml`, and guarded `__ANDROID__=1` in `app/src/main/cpp/CMakeLists.txt` when real Android NDK toolchain predefines `__ANDROID__`.
+- **Verification Command:** `.\gradlew.bat --version ; cmake -S . -B build ; ctest --test-dir build -C Release`
+
+---
+
+### T117: Preset-Change GPU Backend Sync & Explicit `<cstdint>` Header Parity (Lane L2)
+- **Objective:** Resolve PR #2 Copilot `#4` (`Reapply GPU selection when presets replace the simulation`) and add explicit `<cstdint>` includes for GCC 13/Clang 16.
+- **Files Owned:**
+  - `native/src/main.cc`
+  - `native/src/graphics/imgui_overlay.cc`
+  - `native/src/graphics/vulkan_renderer.cc`
+- **Implementation Details:**
+  1. Tracked `desired_gpu_physics` initialized from `--gpu-physics` and updated from the HUD radio selector; added `syncSimulationPhysicsBackend()` and `loadScenePresetWithSync()` for keys `1`–`4`, HUD preset switches, and `0`/`Enter` `Application` resets.
+  2. Added `#include <cstdint>` to `native/src/graphics/imgui_overlay.cc` and `native/src/graphics/vulkan_renderer.cc`.
+- **Verification Command:** `cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure`
+
+---
+
+### T118: CPU-Only Build Guards, GPU Fallback Cache & Activation Parity (Lane L3)
+- **Objective:** Unbreak CPU-only WebAssembly/iOS builds (`DROIDGFXSIM_HAS_BULLET3_OPENCL` undefined) and resolve PR #2 Copilot `#2`, `#3`, `#5`, `#11`, and `#12` in `Simulation`.
+- **Files Owned:**
+  - `native/src/physics/simulation.cc`
+- **Implementation Details:**
+  1. Added `#include <memory>` and guarded `gpu_backend->destroyBulletPipeline()`, `gpu_backend->clearBulletFailure()`, and `gpu_backend->step_kernel` under `#ifdef DROIDGFXSIM_HAS_BULLET3_OPENCL`.
+  2. Updated `failedWorldMatches` to compare exact `!=` object counts, world gravity, and per-body `unsupportedBulletBodyReason` changes, marked transient CCD/OpenCL readback failures non-cached, activated `ISLAND_SLEEPING` dynamic bodies moved or accelerated by GPU readback (`body->activate(true)`), and applied `unsupportedBulletBodyReason` in `supportsWorld`.
+- **Verification Command:** `cmake --build build --config Release && ctest --test-dir build -C Release --output-on-failure`
+
+---
+
+### T119: Regression Coverage & Cross-Mode Verification Matrix (Lane L4)
+- **Objective:** Add GCC 13/Clang 16 `<cstdint>` hygiene and deterministic tests covering `T118`, then verify Debug, Release, upstream `3.25` compat, headless modes, and CPU-only Clang syntax.
+- **Files Owned:**
+  - `tests/test_vulkan.cc`
+  - `tests/test_physics.cc`
+- **Implementation Details:**
+  1. Added `#include <cstdint>` in `tests/test_vulkan.cc` and `Test 12` assertions in `tests/test_physics.cc` for `supportsWorld` parity (`CF_NO_CONTACT_RESPONSE`, `angularFactor`, per-body gravity), empty-world failure cache invalidation, and `ISLAND_SLEEPING` GPU body activation.
+- **Verification Command:** `cmake --build build --config Debug && cmake --build build --config Release && ctest --test-dir build -C Release --output-on-failure`
+
+---
+
+### T120: Final CI & PR Review Remediation Backlog Synchronization (Lane L5)
+- **Objective:** Synchronize `T116`–`T120` status and implementation specifications in `BACKLOG.md` and run post-edit cumulative verification.
+- **Files Owned:**
+  - `BACKLOG.md`
+- **Implementation Details:**
+  1. Updated `T116`–`T120` rows to `merged` and added detailed lane specifications, confirming original line endings, `git diff --check` exit `0`, untouched `dependencies/bullet`, and final Release build + CTest `2/2` pass.
+- **Verification Command:** `git diff --check ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure`
 
 ---
 

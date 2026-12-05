@@ -42,6 +42,7 @@ double last_mouse_x = 0.0;
 double last_mouse_y = 0.0;
 bool headless = false;
 bool using_vulkan = false;
+static bool desired_gpu_physics = false;
 ImGuiOverlay imgui_overlay;
 ParticleSystem particle_system;
 #if defined(DROIDGFXSIM_ENABLE_VULKAN)
@@ -60,6 +61,19 @@ void setPhysicsBackend(Simulation* simulation, bool use_gpu) {
 	if (simulation) {
 		simulation->setPhysicsBackend(use_gpu);
 	}
+}
+
+static void syncSimulationPhysicsBackend(Simulation* simulation) {
+	setPhysicsBackend(simulation, desired_gpu_physics);
+}
+
+static bool loadScenePresetWithSync(int preset_index) {
+	if (!application) {
+		return false;
+	}
+	const bool loaded = application->loadScenePreset(preset_index);
+	syncSimulationPhysicsBackend(application->simulation);
+	return loaded;
 }
 
 static void syncVulkanSceneResources() {
@@ -143,16 +157,16 @@ void keyboardFunc(GLFWwindow* window, int key, int scancode, int action, int mod
 				LOGI("Continuous Cascade Mode %s", application->cascade_mode_active ? "ENABLED" : "DISABLED");
 			}
 			if (key == GLFW_KEY_1 && action == GLFW_PRESS) {
-				if (application->loadScenePreset(0)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(0)) syncVulkanSceneResources();
 			}
 			if (key == GLFW_KEY_2 && action == GLFW_PRESS) {
-				if (application->loadScenePreset(1)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(1)) syncVulkanSceneResources();
 			}
 			if (key == GLFW_KEY_3 && action == GLFW_PRESS) {
-				if (application->loadScenePreset(2)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(2)) syncVulkanSceneResources();
 			}
 			if (key == GLFW_KEY_4 && action == GLFW_PRESS) {
-				if (application->loadScenePreset(3)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(3)) syncVulkanSceneResources();
 			}
 			if (key == GLFW_KEY_0 && action == GLFW_PRESS) {
 				delete application;
@@ -335,21 +349,19 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 		ImGui::Separator();
 		ImGui::TextUnformatted("Physics Backend");
 		if (application->simulation) {
-			static int physics_backend_selection = -1;
-			if (physics_backend_selection < 0) {
-				physics_backend_selection = application->simulation->getBackend() ==
-						PhysicsBackend::GPU ? 1 : 0;
-			}
+			int physics_backend_selection = desired_gpu_physics ? 1 : 0;
 			const bool gpu_available = physicsGpuAvailable(application->simulation);
 
 			if (ImGui::RadioButton("CPU", physics_backend_selection == 0)) {
+				desired_gpu_physics = false;
 				physics_backend_selection = 0;
-				setPhysicsBackend(application->simulation, false);
+				syncSimulationPhysicsBackend(application->simulation);
 			}
 			ImGui::SameLine();
 			if (ImGui::RadioButton("GPU", physics_backend_selection == 1)) {
+				desired_gpu_physics = true;
 				physics_backend_selection = 1;
-				setPhysicsBackend(application->simulation, true);
+				syncSimulationPhysicsBackend(application->simulation);
 			}
 
 			if (gpu_available) {
@@ -437,7 +449,7 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 	}
 	if (controls.preset_changed) {
 		controls.preset_changed = false;
-		if (application->loadScenePreset(controls.selected_preset)) {
+		if (loadScenePresetWithSync(controls.selected_preset)) {
 			reset_vk_cache = true;
 		}
 	}
@@ -462,6 +474,7 @@ int main(int argc, char** argv) {
 		if (strcmp(argv[i], "--gpu-physics") == 0) force_gpu_physics = true;
 		if (strcmp(argv[i], "--headless") == 0) headless = true;
 	}
+	desired_gpu_physics = force_gpu_physics;
 
 	if (!glfwInit()) {
 		LOGE("Failed to initialize GLFW.");
@@ -517,10 +530,13 @@ int main(int argc, char** argv) {
 					}
 					application = new Application();
 					assert(application);
-					if (force_gpu_physics && application->simulation) {
-						application->simulation->setPhysicsBackend(true);
-						if (!application->simulation->isGPUPhysicsAvailable()) {
+					syncSimulationPhysicsBackend(application->simulation);
+					if (force_gpu_physics && desired_gpu_physics && application->simulation &&
+					    !physicsGpuAvailable(application->simulation)) {
+						static bool logged_gpu_unavailable_warning = false;
+						if (!logged_gpu_unavailable_warning) {
 							LOGI("[WARNING] --gpu-physics requested, but no GPU physics device is available; using CPU.");
+							logged_gpu_unavailable_warning = true;
 						}
 					}
 

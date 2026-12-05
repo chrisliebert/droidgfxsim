@@ -1344,7 +1344,134 @@ int runPhysicsTests() {
                 motion_state->getWorldTransform(transform);
                 ASSERT_TRUE(transform.getOrigin().y() < 10.0f);
             }
+            {
+                PhysicsTestSimulation sim;
+                sim.setPhysicsBackend(true);
+                scenegraph::TransformNode node;
+                node.name = "GpuPrimitiveSupportParitySphere";
+                node.matrix = glm::translate(glm::mat4(1.0f),
+                        glm::vec3(0.0f, 10.0f, 0.0f));
+                sim.addPhysicsSphereNode(&node, 1.0f, 0.5f);
+                btRigidBody* sphere =
+                        sim.rigid_bodies["GpuPrimitiveSupportParitySphere"];
+                ASSERT_TRUE(sphere != nullptr);
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+
+                const int original_flags = sphere->getCollisionFlags();
+                sphere->setCollisionFlags(original_flags |
+                        btCollisionObject::CF_NO_CONTACT_RESPONSE);
+                ASSERT_FALSE(sim.isGPUPhysicsActive());
+                sim.step();
+                ASSERT_FALSE(sim.isGPUPhysicsActive());
+                sphere->setCollisionFlags(original_flags);
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+
+                sphere->setAngularFactor(btVector3(0.0f, 1.0f, 0.0f));
+                ASSERT_FALSE(sim.isGPUPhysicsActive());
+                sim.step();
+                ASSERT_FALSE(sim.isGPUPhysicsActive());
+                sphere->setAngularFactor(btVector3(1.0f, 1.0f, 1.0f));
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+
+                const btVector3 world_gravity =
+                        sim.dynamics_world->getGravity();
+                sphere->setGravity(btVector3(0.0f, -5.0f, 0.0f));
+                ASSERT_FALSE(sim.isGPUPhysicsActive());
+                sim.step();
+                ASSERT_FALSE(sim.isGPUPhysicsActive());
+                sphere->setGravity(world_gravity);
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+
+                sim.step();
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+                btTransform transform;
+                sphere->getMotionState()->getWorldTransform(transform);
+                ASSERT_TRUE(std::isfinite(
+                        static_cast<float>(transform.getOrigin().y())));
+                ASSERT_TRUE(transform.getOrigin().y() < 10.0f);
+            }
 #ifdef DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL
+            {
+                PhysicsTestSimulation sim;
+                sim.setPhysicsBackend(true);
+                ASSERT_TRUE(sim.dynamics_world->getNumCollisionObjects() == 0);
+                ASSERT_FALSE(sim.isGPUPhysicsActive());
+                sim.step();
+                ASSERT_FALSE(sim.isGPUPhysicsActive());
+
+                scenegraph::TransformNode sphere_a_node;
+                sphere_a_node.name = "EmptyCacheSphereA";
+                sphere_a_node.matrix = glm::translate(glm::mat4(1.0f),
+                        glm::vec3(0.0f, 4.0f, 0.0f));
+                sim.addPhysicsSphereNode(&sphere_a_node, 1.0f, 0.5f);
+
+                scenegraph::TransformNode sphere_b_node;
+                sphere_b_node.name = "EmptyCacheSphereB";
+                sphere_b_node.matrix = glm::translate(glm::mat4(1.0f),
+                        glm::vec3(0.0f, 6.0f, 0.0f));
+                sim.addPhysicsSphereNode(&sphere_b_node, 1.0f, 0.5f);
+
+                sim.step();
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+                for (int step = 1; step < 60; ++step) sim.step();
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+
+                btTransform transform_a;
+                btTransform transform_b;
+                sim.rigid_bodies["EmptyCacheSphereA"]->getMotionState()
+                        ->getWorldTransform(transform_a);
+                sim.rigid_bodies["EmptyCacheSphereB"]->getMotionState()
+                        ->getWorldTransform(transform_b);
+                ASSERT_TRUE(transform_a.getOrigin().y() < 4.0f);
+                ASSERT_TRUE(transform_b.getOrigin().y() < 6.0f);
+                ASSERT_TRUE(transform_b.getOrigin().y() -
+                        transform_a.getOrigin().y() >= 0.9f);
+            }
+            {
+                PhysicsTestSimulation sim;
+                sim.setPhysicsBackend(true);
+
+                scenegraph::TransformNode floor_node;
+                floor_node.name = "GpuWakeFloor";
+                floor_node.matrix = glm::translate(glm::mat4(1.0f),
+                        glm::vec3(0.0f, -0.5f, 0.0f));
+                sim.addPhysicsBoxNode(&floor_node, 0.0f, 20.0f, 0.5f, 20.0f);
+
+                scenegraph::TransformNode lower_node;
+                lower_node.name = "GpuWakeBallA";
+                lower_node.matrix = glm::translate(glm::mat4(1.0f),
+                        glm::vec3(0.0f, 0.5f, 0.0f));
+                sim.addPhysicsSphereNode(&lower_node, 1.0f, 0.5f);
+
+                scenegraph::TransformNode upper_node;
+                upper_node.name = "GpuWakeBallB";
+                upper_node.matrix = glm::translate(glm::mat4(1.0f),
+                        glm::vec3(0.25f, 2.5f, 0.0f));
+                sim.addPhysicsSphereNode(&upper_node, 1.0f, 0.5f);
+
+                btRigidBody* ball_a = sim.rigid_bodies["GpuWakeBallA"];
+                btRigidBody* ball_b = sim.rigid_bodies["GpuWakeBallB"];
+                ASSERT_TRUE(ball_a != nullptr);
+                ASSERT_TRUE(ball_b != nullptr);
+
+                ball_a->setActivationState(ISLAND_SLEEPING);
+                ASSERT_FALSE(ball_a->isActive());
+
+                sim.step();
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+                for (int step = 1; step < 60; ++step) sim.step();
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+
+                btTransform ball_a_transform;
+                btTransform ball_b_transform;
+                ball_a->getMotionState()->getWorldTransform(ball_a_transform);
+                ball_b->getMotionState()->getWorldTransform(ball_b_transform);
+                ASSERT_TRUE(ball_a->isActive());
+                ASSERT_TRUE((ball_a_transform.getOrigin() -
+                        btVector3(0.0f, 0.5f, 0.0f)).length() > 0.05f);
+                ASSERT_TRUE(ball_a_transform.getOrigin().y() >= 0.45f);
+                ASSERT_TRUE(ball_b_transform.getOrigin().y() < 2.5f);
+            }
             {
                 PhysicsTestSimulation sim;
                 sim.setPhysicsBackend(true);

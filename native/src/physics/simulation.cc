@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <new>
 #include "simulation.h"
 
@@ -50,7 +51,9 @@ struct GpuPhysicsBackend {
 	std::vector<const btCollisionObject*> failed_world_objects;
 	std::vector<const btCollisionShape*> failed_world_shapes;
 	std::vector<bool> failed_world_has_forces;
+	std::vector<bool> failed_world_unsupported;
 	const droidgfxsim::HeightmapTerrain* failed_heightmap;
+	btVector3 failed_world_gravity;
 	int failed_constraint_count;
 	int bullet_body_capacity;
 	bool failure_cached;
@@ -72,6 +75,7 @@ struct GpuPhysicsBackend {
 		  bullet_pipeline(nullptr),
 		  bullet_heightmap(nullptr),
 		  failed_heightmap(nullptr),
+		  failed_world_gravity(0, 0, 0),
 		  failed_constraint_count(0),
 		  bullet_body_capacity(0),
 		  failure_cached(false),
@@ -169,7 +173,9 @@ struct GpuPhysicsBackend {
 		failed_world_objects.clear();
 		failed_world_shapes.clear();
 		failed_world_has_forces.clear();
+		failed_world_unsupported.clear();
 		failed_heightmap = nullptr;
+		failed_world_gravity.setValue(0, 0, 0);
 		failed_constraint_count = 0;
 		failure_cached = false;
 		bullet_fallback_reason = nullptr;
@@ -178,18 +184,23 @@ struct GpuPhysicsBackend {
 	bool failedWorldMatches(btDiscreteDynamicsWorld* world,
 			const droidgfxsim::HeightmapTerrain* heightmap) const {
 		if (!failure_cached || !world || failed_heightmap != heightmap ||
+				failed_world_gravity != world->getGravity() ||
 				failed_constraint_count != world->getNumConstraints() ||
-				static_cast<int>(failed_world_objects.size()) >
+				static_cast<int>(failed_world_objects.size()) !=
 						world->getNumCollisionObjects()) return false;
+		const btVector3& world_gravity = world->getGravity();
 		for (int i = 0; i < static_cast<int>(failed_world_objects.size()); ++i) {
 			btCollisionObject* object = world->getCollisionObjectArray()[i];
 			const btRigidBody* body = btRigidBody::upcast(object);
 			const bool has_forces = body &&
 					(body->getTotalForce().length2() != 0.f ||
 							body->getTotalTorque().length2() != 0.f);
+			const bool unsupported =
+					unsupportedBulletBodyReason(body, world_gravity) != nullptr;
 			if (failed_world_objects[i] != object ||
 					failed_world_shapes[i] != object->getCollisionShape() ||
-					failed_world_has_forces[i] != has_forces) return false;
+					failed_world_has_forces[i] != has_forces ||
+					failed_world_unsupported[i] != unsupported) return false;
 		}
 		return true;
 	}
@@ -262,14 +273,23 @@ struct GpuPhysicsBackend {
 
 	void cacheBulletFailure(btDiscreteDynamicsWorld* world,
 			const droidgfxsim::HeightmapTerrain* heightmap,
-			const char* reason) {
+			const char* reason, bool is_transient = false) {
 		clearBulletFailure();
 		bullet_fallback_reason = reason ? reason : "unsupported world";
-		if (world) {
+		if (world && !is_transient) {
 			failure_cached = true;
 			failed_heightmap = heightmap;
+			failed_world_gravity = world->getGravity();
 			failed_constraint_count = world->getNumConstraints();
-			for (int i = 0; i < world->getNumCollisionObjects(); ++i) {
+			const int count = world->getNumCollisionObjects();
+			if (count > 0) {
+				const size_t reserve_count = static_cast<size_t>(count);
+				failed_world_objects.reserve(reserve_count);
+				failed_world_shapes.reserve(reserve_count);
+				failed_world_has_forces.reserve(reserve_count);
+				failed_world_unsupported.reserve(reserve_count);
+			}
+			for (int i = 0; i < count; ++i) {
 				btCollisionObject* object = world->getCollisionObjectArray()[i];
 				const btRigidBody* body = btRigidBody::upcast(object);
 				failed_world_objects.push_back(object);
@@ -277,10 +297,13 @@ struct GpuPhysicsBackend {
 				failed_world_has_forces.push_back(body &&
 						(body->getTotalForce().length2() != 0.f ||
 								body->getTotalTorque().length2() != 0.f));
+				failed_world_unsupported.push_back(
+						unsupportedBulletBodyReason(body, failed_world_gravity) !=
+						nullptr);
 			}
 		}
 		LOGI("Bullet GPU physics falling back to CPU: %s",
-				reason ? reason : "unsupported world");
+				bullet_fallback_reason);
 	}
 
 	int registerConvexPoints(const std::vector<float>& points,
@@ -579,7 +602,7 @@ struct GpuPhysicsBackend {
 			if (predicted_motion <= ccd_threshold) continue;
 			if (predicted_motion > ccd_threshold * max_ccd_substeps) {
 				cacheBulletFailure(world, heightmap,
-						"CCD motion exceeds the GPU substep limit");
+						"CCD motion exceeds the GPU substep limit", true);
 				return false;
 			}
 			substep_count = std::max(substep_count,
@@ -626,7 +649,7 @@ struct GpuPhysicsBackend {
 #ifdef DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL
 		if (!bullet_narrow_phase->readbackAllBodiesToCpu()) {
 			cacheBulletFailure(world, heightmap,
-					"OpenCL failed while stepping the Bullet GPU pipeline");
+					"OpenCL failed while stepping the Bullet GPU pipeline", true);
 			return false;
 		}
 #else
@@ -906,6 +929,24 @@ struct GpuPhysicsBackend {
 					}
 				}
 			}
+			if (body->getInvMass() > 0.f && !body->isActive()) {
+				const btTransform& prev_transform = body->getWorldTransform();
+				const btQuaternion prev_rotation = prev_transform.getRotation();
+				const btQuaternion next_rotation = transform.getRotation();
+				const btScalar rotation_delta = btMin(
+						(next_rotation - prev_rotation).length2(),
+						(next_rotation + prev_rotation).length2());
+				const bool moved =
+						(transform.getOrigin() - prev_transform.getOrigin())
+								.length2() > btScalar(1e-8) ||
+						rotation_delta > btScalar(1e-8);
+				const bool has_velocity =
+						linear_velocity.length2() > btScalar(1e-8) ||
+						angular_velocity.length2() > btScalar(1e-8);
+				if (moved || has_velocity) {
+					body->activate(true);
+				}
+			}
 			body->setWorldTransform(transform);
 			if (body->getMotionState())
 				body->getMotionState()->setWorldTransform(transform);
@@ -932,7 +973,10 @@ struct GpuPhysicsBackend {
 		for (int i = 0; i < world->getNumCollisionObjects(); ++i) {
 			btRigidBody* candidate =
 					btRigidBody::upcast(world->getCollisionObjectArray()[i]);
-			if (!candidate) return false;
+			if (!candidate ||
+					unsupportedBulletBodyReason(candidate, world_gravity) !=
+							nullptr)
+				return false;
 			if (candidate->getInvMass() > 0.0f) {
 				body = candidate;
 				++dynamic_body_count;
@@ -1614,10 +1658,12 @@ float Simulation::getTerrainHeightAt(float x, float z) const {
 void Simulation::setBackend(PhysicsBackend backend) noexcept {
 	const PhysicsBackend next_backend = backend == PhysicsBackend::GPU &&
 			!gpu_available ? PhysicsBackend::CPU : backend;
+#ifdef DROIDGFXSIM_HAS_BULLET3_OPENCL
 	if (selected_backend != next_backend && gpu_backend) {
 		gpu_backend->destroyBulletPipeline();
 		gpu_backend->clearBulletFailure();
 	}
+#endif
 	selected_backend = next_backend;
 }
 
@@ -1639,8 +1685,9 @@ bool Simulation::isGPUPhysicsAvailable() const noexcept {
 
 bool Simulation::isGPUPhysicsActive() const noexcept {
 	if (selected_backend != PhysicsBackend::GPU || !gpu_available ||
-			!gpu_backend || !gpu_backend->step_kernel) return false;
+			!gpu_backend) return false;
 #ifdef DROIDGFXSIM_HAS_BULLET3_OPENCL
+	if (!gpu_backend->step_kernel) return false;
 	if (dynamics_world &&
 			dynamics_world->getNumCollisionObjects() >=
 					kGpuPhysicsConservativeBodyFallbackThreshold)

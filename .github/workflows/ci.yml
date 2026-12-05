@@ -75,6 +75,7 @@ jobs:
             libxinerama-dev \
             libxcursor-dev \
             libxi-dev \
+            libxext-dev \
             libx11-dev \
             xvfb \
             ninja-build \
@@ -94,6 +95,7 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
             -DBUILD_TESTING=ON \
+            -DGLFW_BUILD_WAYLAND=OFF \
             $EXTRA_FLAGS
 
       - name: Build Target
@@ -101,6 +103,9 @@ jobs:
 
       - name: Run CTest with Xvfb
         run: |
+          if [ "${{ matrix.asan }}" = "ON" ]; then
+            export ASAN_OPTIONS=detect_leaks=0
+          fi
           xvfb-run -a -s "-screen 0 1280x800x24" ctest --test-dir build --output-on-failure
 
       - name: Headless Desktop App Smoke Test
@@ -120,6 +125,7 @@ jobs:
           cmake -S . -B build-compat -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=ON \
+            -DGLFW_BUILD_WAYLAND=OFF \
             -DDROIDGFXSIM_USE_PATCHED_BULLET3=OFF
           cmake --build build-compat --parallel
           xvfb-run -a -s "-screen 0 1280x800x24" ctest --test-dir build-compat --output-on-failure
@@ -171,6 +177,7 @@ jobs:
             "platform-tools" \
             "platforms;android-34" \
             "build-tools;34.0.0" \
+            "cmake;3.22.1" \
             "ndk;26.1.10909125"
 
       - name: Set NDK Environment

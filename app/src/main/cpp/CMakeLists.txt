@@ -156,7 +156,7 @@ target_include_directories(glappjni PRIVATE
 
 target_compile_definitions(glappjni PRIVATE
     GLM_ENABLE_EXPERIMENTAL=1
-    __ANDROID__=1
+    $<$<NOT:$<BOOL:${ANDROID}>>:__ANDROID__=1>
 )
 
 target_link_libraries(glappjni PRIVATE

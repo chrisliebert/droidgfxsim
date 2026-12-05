@@ -2,6 +2,7 @@
 // Modernized Vulkan Environment & IRenderer Headless Unit Test Suite
 
 #include "test_helpers.h"
+#include <cstdint>
 #include <iostream>
 #include <vector>
 #include <cstring>

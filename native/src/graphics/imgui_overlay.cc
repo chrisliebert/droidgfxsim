@@ -3,6 +3,7 @@
 #include "graphics/imgui_overlay.h"
 #include "common/log.h"
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 
 #if !defined(__ANDROID__)
