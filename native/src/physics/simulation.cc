@@ -95,9 +95,30 @@ struct GpuPhysicsBackend {
 	}
 
 	bool initialize() {
+#ifdef B3_USE_CLEW
+#ifdef _WIN32
+		const int loader_status = clewInit("OpenCL.dll");
+#elif defined(__APPLE__)
+		const int loader_status = clewInit("/System/Library/Frameworks/OpenCL.framework/Versions/Current/OpenCL");
+#else
+		int loader_status = clewInit("libOpenCL.so.1");
+		if (loader_status != CLEW_SUCCESS) loader_status = clewInit("libOpenCL.so");
+#endif
+		if (loader_status != CLEW_SUCCESS || !clGetPlatformIDs ||
+				!clGetDeviceIDs || !clCreateContext) return false;
+#endif
 		cl_int error = CL_SUCCESS;
-		context = b3OpenCLUtils::createContextFromType(
-				CL_DEVICE_TYPE_GPU, &error, nullptr, nullptr, -1, -1, nullptr);
+		cl_uint platform_count = 0;
+		if (clGetPlatformIDs(0, nullptr, &platform_count) != CL_SUCCESS ||
+				platform_count == 0) return false;
+		std::vector<cl_platform_id> platforms(platform_count);
+		if (clGetPlatformIDs(platform_count, platforms.data(), nullptr) != CL_SUCCESS)
+			return false;
+		for (cl_platform_id platform : platforms) {
+			context = b3OpenCLUtils_createContextFromPlatform(
+					platform, CL_DEVICE_TYPE_GPU, &error, nullptr, nullptr, -1, -1);
+			if (context) break;
+		}
 		if (!context || error != CL_SUCCESS ||
 				b3OpenCLUtils::getNumDevices(context) < 1) {
 			return false;
