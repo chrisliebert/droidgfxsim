@@ -136,6 +136,7 @@
 | T118 | L3 | agent-L3-1 | native/src/physics/simulation.cc | merged | `cmake --build build --config Release && ctest --test-dir build -C Release --output-on-failure` | Added `#include <memory>`, guarded `destroyBulletPipeline`/`clearBulletFailure`/`step_kernel` under `DROIDGFXSIM_HAS_BULLET3_OPENCL` for CPU-only/Web/iOS builds, fixed `failedWorldMatches` (`!=` count, world gravity, unsupported body check, transient CCD/OpenCL flag), activated dynamic bodies moved by GPU readback, and applied `unsupportedBulletBodyReason` in `supportsWorld`; Clang/clang-cl 3-mode + cumulative Release build/CTest `2/2` (`16.66s`/`0.74s`) passed |
 | T119 | L4 | agent-L4-1 | tests/test_vulkan.cc, tests/test_physics.cc | merged | `cmake --build build --config Debug && cmake --build build --config Release && ctest --test-dir build -C Release --output-on-failure` | Added `<cstdint>` (`test_vulkan.cc`) and `Test 12` regression cases covering `supportsWorld` parity (`CF_NO_CONTACT_RESPONSE`, `angularFactor`, per-body gravity), empty-world failure cache invalidation, and GPU `ISLAND_SLEEPING` body activation (`test_physics.cc`); passed Clang C++20 patched & CPU-only syntax checks, Debug (`80.75s`+`0.72s`) & Release (`17.72s`+`0.70s`) CTest `2/2`, 4 headless modes, and isolated upstream `3.25` compat CTest (`unit_tests` `12.40s`, GPU test skip `77`, `--headless --gpu-physics` exit `0`) |
 | T120 | L5 | orchestrator | BACKLOG.md | merged | `git diff --check ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure` | Synchronized `T116`–`T120` board rows and detailed implementation specs in `BACKLOG.md`; verified original line endings, `git diff --check` exit `0`, untouched `dependencies/bullet`, and final post-edit Release build + CTest `2/2` pass |
+| T121 | L5 | orchestrator | README (delete), README.md, BACKLOG.md | merged | `git diff --check ; ctest --test-dir build -C Release --output-on-failure` | Consolidated legacy `README` into `README.md`, removed `README`, rewrote `README.md` in direct human technical prose (removing hype/AI phrasing and emojis while preserving `gles3jni`/AOSP Apache-2.0/MIT/dependency attributions and build notes), verified zero broken links, preserved EOLs, and passed Release CTest `2/2` |
 
 ---
 
@@ -1261,6 +1262,19 @@ Demonstrating both **Android NDK** and **iOS native C++20** in a single engine p
 - **Implementation Details:**
   1. Updated `T116`–`T120` rows to `merged` and added detailed lane specifications, confirming original line endings, `git diff --check` exit `0`, untouched `dependencies/bullet`, and final Release build + CTest `2/2` pass.
 - **Verification Command:** `git diff --check ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure`
+
+---
+
+### T121: Merge Legacy `README` into `README.md` & Human-Tone Cleanup (Lane L5)
+- **Objective:** Remove duplicate `README`, preserve its attribution/build notes in `README.md`, and rewrite `README.md` in concise, natural technical prose without AI-isms or emoji clutter.
+- **Files Owned:**
+  - `README` (deleted)
+  - `README.md`
+  - `BACKLOG.md`
+- **Implementation Details:**
+  1. Merged `README` details (AOSP `gles3jni` origin, Apache 2.0 `gl3stub_*` files, `stb_image.h`/`rapidxml.hpp`/GLAD attributions, MIT license, `app/src/main/assets` note, separate Debug/Release build dirs for single-config generators) into `README.md` and deleted `README`.
+  2. Removed promotional headings, emojis, and stale `11/11` badge from `README.md`, keeping accurate feature, control, architecture, build, and test documentation.
+- **Verification Command:** `git diff --check ; ctest --test-dir build -C Release --output-on-failure`
 
 ---
 
