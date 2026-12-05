@@ -1,3 +1,14 @@
+#include <iostream>
+
+#ifndef DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL
+
+int main() {
+	std::cout << "Patched Bullet3 OpenCL runtime not present (upstream Bullet 3.25 compatibility mode); skipping patched Bullet GPU probe.\n";
+	return 77;
+}
+
+#else
+
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4201)
@@ -17,7 +28,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <iostream>
 #include <vector>
 
 int main() {
@@ -150,3 +160,5 @@ int main() {
 	clReleaseContext(context);
 	return pipeline_passed ? 0 : 1;
 }
+
+#endif

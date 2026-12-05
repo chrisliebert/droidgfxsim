@@ -20,6 +20,8 @@ WavefrontSceneGraphFactory::~WavefrontSceneGraphFactory() {
 	geometry_nodes.clear();
 	materials.clear();
 	textures.clear();
+	node_material_association.clear();
+	node_center_offsets.clear();
 }
 
 bool hasEnding(std::string const &fullString, std::string const &ending) {
@@ -279,12 +281,17 @@ bool WavefrontSceneGraphFactory::addWavefront(const char* file_name, glm::mat4 m
 		// Compute exact Welzl minimal bounding sphere
 		geom_node->computeWelzlBoundingSphere();
 
-		// Center the geometry around (0,0,0) and store the center offset
+		// Center the geometry around (0,0,0), reset local center, and store the offset for build()
+		const glm::vec3 initial_center(geom_node->center[0], geom_node->center[1], geom_node->center[2]);
+		node_center_offsets[geom_node] = initial_center;
 		for (auto& vert : geom_node->vertex_data) {
-			for (int xyz = 0; xyz < 3; xyz++) {
-				vert.position[xyz] -= geom_node->center[xyz];
-			}
+			vert.position[0] -= initial_center.x;
+			vert.position[1] -= initial_center.y;
+			vert.position[2] -= initial_center.z;
 		}
+		geom_node->center[0] = 0.0f;
+		geom_node->center[1] = 0.0f;
+		geom_node->center[2] = 0.0f;
 
 		// Associate material: use shape material if valid, else default
 		size_t node_mat_id = initial_num_materials;
@@ -329,10 +336,15 @@ Node* WavefrontSceneGraphFactory::build() {
 		}
 		MaterialNode* mat_node = materials[mat_id];
 
+		glm::vec3 offset(geom_node->center[0], geom_node->center[1], geom_node->center[2]);
+		auto offset_it = node_center_offsets.find(geom_node);
+		if (offset_it != node_center_offsets.end()) {
+			offset = offset_it->second;
+		}
+
 		TransformNode* trans_node = new TransformNode();
 		assert(trans_node);
-		trans_node->matrix = glm::translate(glm::mat4(1.0f),
-				glm::vec3(geom_node->center[0], geom_node->center[1], geom_node->center[2]));
+		trans_node->matrix = glm::translate(glm::mat4(1.0f), offset);
 		trans_node->name = geom_node->name;
 		geom_node->name = trans_node->name + std::string("_Geometry");
 		trans_node->children.push_back(geom_node);

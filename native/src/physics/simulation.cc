@@ -131,8 +131,14 @@ struct GpuPhysicsBackend {
 		output_buffer = clCreateBuffer(context, CL_MEM_WRITE_ONLY,
 				sizeof(GpuPrimitiveBody), nullptr, &error);
 		if (!output_buffer || error != CL_SUCCESS) return false;
+#ifdef DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL
+		const char* primitive_cache_name = "droidgfxsim_primitive.cl";
+#else
+		const char* primitive_cache_name = nullptr;
+#endif
 		cl_program program = b3OpenCLUtils::compileCLProgramFromString(
-				context, device, kernel_source, &error, "", "droidgfxsim_primitive.cl");
+				context, device, kernel_source, &error, "",
+				primitive_cache_name);
 		if (!program || error != CL_SUCCESS) return false;
 		step_kernel = b3OpenCLUtils::compileCLKernelFromString(
 				context, device, kernel_source, "stepPrimitive", &error, program);
@@ -514,7 +520,12 @@ struct GpuPhysicsBackend {
 					"Bullet GPU pipeline does not support constraints");
 			return false;
 		}
-
+#ifndef DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL
+		destroyBulletPipeline();
+		cacheBulletFailure(world, heightmap,
+				"Multi-body Bullet GPU pipeline requires patched Bullet3 OpenCL (upstream 3.25 uses primitive GPU/CPU fallback)");
+		return false;
+#else
 		const int body_count = world->getNumCollisionObjects();
 		b3Config config;
 		config.m_maxConvexBodies = std::max(128, body_count + 64);
@@ -549,6 +560,7 @@ struct GpuPhysicsBackend {
 		bullet_broadphase->writeAabbsToGpu();
 		bullet_heightmap = heightmap;
 		return true;
+#endif
 	}
 
 	bool stepBulletPipeline(btDiscreteDynamicsWorld* world,
@@ -602,16 +614,24 @@ struct GpuPhysicsBackend {
 		const float gravity_values[4] = {
 				gravity.x(), gravity.y(), gravity.z(), 0.f};
 		bullet_pipeline->setGravity(gravity_values);
+#ifdef DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL
 		bullet_narrow_phase->writeBodyStateToGpu(false);
+#else
+		bullet_narrow_phase->writeAllBodiesToGpu();
+#endif
 		const float substep_dt = dt / substep_count;
 		for (int step = 0; step < substep_count; ++step) {
 			bullet_pipeline->stepSimulation(substep_dt);
 		}
+#ifdef DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL
 		if (!bullet_narrow_phase->readbackAllBodiesToCpu()) {
 			cacheBulletFailure(world, heightmap,
 					"OpenCL failed while stepping the Bullet GPU pipeline");
 			return false;
 		}
+#else
+		bullet_narrow_phase->readbackAllBodiesToCpu();
+#endif
 		const b3RigidBodyData* bodies = bullet_narrow_phase->getBodiesCpu();
 		btScalar terrain_friction = btScalar(0.55);
 		btScalar terrain_restitution = btScalar(0.20);

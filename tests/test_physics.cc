@@ -3,12 +3,15 @@
 #include "physics/terrain.h"
 #include "common/asset_manager.hpp"
 #include "application/application.h"
+#ifdef DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL
 #include "graphics/wavefront_factory.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -1341,6 +1344,7 @@ int runPhysicsTests() {
                 motion_state->getWorldTransform(transform);
                 ASSERT_TRUE(transform.getOrigin().y() < 10.0f);
             }
+#ifdef DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL
             {
                 PhysicsTestSimulation sim;
                 sim.setPhysicsBackend(true);
@@ -1718,6 +1722,53 @@ int runPhysicsTests() {
                     }
                 }
             }
+#else
+            std::cout << "Patched Bullet3 OpenCL runtime not present (upstream Bullet 3.25 compatibility mode); verifying multi-body CPU fallback.\n";
+            {
+                PhysicsTestSimulation sim;
+                sim.setPhysicsBackend(true);
+                ASSERT_TRUE(sim.getBackend() == PhysicsBackend::GPU);
+
+                scenegraph::TransformNode floor_node;
+                floor_node.name = "FallbackStackFloor";
+                floor_node.matrix = glm::translate(glm::mat4(1.0f),
+                        glm::vec3(0.0f, -0.5f, 0.0f));
+                sim.addPhysicsBoxNode(&floor_node, 0.0f, 20.0f, 0.5f, 20.0f);
+
+                scenegraph::TransformNode lower_node;
+                lower_node.name = "FallbackStackLower";
+                lower_node.matrix = glm::translate(glm::mat4(1.0f),
+                        glm::vec3(0.0f, 1.5f, 0.0f));
+                sim.addPhysicsSphereNode(&lower_node, 1.0f, 0.5f);
+
+                scenegraph::TransformNode upper_node;
+                upper_node.name = "FallbackStackUpper";
+                upper_node.matrix = glm::translate(glm::mat4(1.0f),
+                        glm::vec3(0.0f, 3.0f, 0.0f));
+                sim.addPhysicsSphereNode(&upper_node, 1.0f, 0.5f);
+
+                sim.step();
+                ASSERT_FALSE(sim.isGPUPhysicsActive());
+                for (int step = 1; step < 120; ++step) sim.step();
+                ASSERT_FALSE(sim.isGPUPhysicsActive());
+
+                btTransform lower_transform;
+                btTransform upper_transform;
+                sim.rigid_bodies["FallbackStackLower"]->getMotionState()
+                        ->getWorldTransform(lower_transform);
+                sim.rigid_bodies["FallbackStackUpper"]->getMotionState()
+                        ->getWorldTransform(upper_transform);
+                ASSERT_TRUE(std::isfinite(static_cast<float>(
+                        lower_transform.getOrigin().y())));
+                ASSERT_TRUE(std::isfinite(static_cast<float>(
+                        upper_transform.getOrigin().y())));
+                ASSERT_TRUE(lower_transform.getOrigin().y() < 1.5f);
+                ASSERT_TRUE(upper_transform.getOrigin().y() < 3.0f);
+                ASSERT_TRUE(lower_transform.getOrigin().y() >= 0.45f);
+                ASSERT_TRUE(upper_transform.getOrigin().y() -
+                        lower_transform.getOrigin().y() >= 0.9f);
+            }
+#endif
         } else {
             ASSERT_TRUE(availability_sim.getBackend() == PhysicsBackend::CPU);
             ASSERT_FALSE(availability_sim.isGPUPhysicsActive());

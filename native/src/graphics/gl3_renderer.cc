@@ -97,16 +97,27 @@ void GL3SceneGraphRenderer::walk_init_buffers(Node* node) {
 }
 
 void GL3SceneGraphRenderer::walk_render(Node* node) {
+	walk_render(node, glm::mat4(1.0f));
+}
+
+void GL3SceneGraphRenderer::walk_render(Node* node, const glm::mat4& parent_model) {
 	if (node == nullptr) return;
+	glm::mat4 current_model = parent_model;
 	if (node->type == NodeType::Geometry) {
 		GeometryNode* geometry_node = (GeometryNode*) node;
 		assert(geometry_node);
-		if (isSphereVisible(geometry_node)) {
+		current_model_matrix = current_model;
+		if (!isSphereVisible(geometry_node)) {
+			++render_stats.culled_nodes;
+		} else {
 			std::map<GeometryNode*, GLuint>::iterator vao_node = vaos.find(geometry_node);
 			if (vao_node != vaos.end()) {
+				uploadModelUniforms(current_model);
 				GLuint vao = vao_node->second;
 				glBindVertexArray(vao);
 				glDrawElements(GL_TRIANGLES, (GLsizei)geometry_node->index_data.size(), GL_UNSIGNED_INT, BUFFER_OFFSET(0));
+				++render_stats.rendered_nodes;
+				++render_stats.draw_calls;
 			}
 		}
 	} else if (node->type == NodeType::Material) {
@@ -125,12 +136,12 @@ void GL3SceneGraphRenderer::walk_render(Node* node) {
 	} else if (node->type == NodeType::Transform) {
 		TransformNode* tn = (TransformNode*) node;
 		assert(tn);
-		uploadModelUniforms(tn->matrix);
+		current_model = parent_model * tn->matrix;
 	}
 	for (std::vector<Node*>::iterator it = node->children.begin();
 			it != node->children.end(); ++it) {
 		Node* child = *it;
-		walk_render(child);
+		walk_render(child, current_model);
 	}
 }
 
@@ -142,6 +153,7 @@ GL3SceneGraphRenderer::GL3SceneGraphRenderer(std::map<std::string, Image*>& imag
 	diffuse_texture_uniform_location = -1;
 	current_model_matrix = glm::mat4(1.0f);
 	frame_modelview = glm::mat4(1.0f);
+	render_stats = {};
 
 	const unsigned char white_pixel[4] = { 255, 255, 255, 255 };
 	glGenTextures(1, &default_texture_id);
@@ -326,6 +338,7 @@ GL3SceneGraphRenderer::~GL3SceneGraphRenderer() {
 }
 
 void GL3SceneGraphRenderer::render(Node* node, Camera* camera) {
+	render_stats = {};
 	if (nullptr == node || nullptr == camera || shader_program == 0)
 		return;
 	glUseProgram(shader_program);
@@ -368,4 +381,8 @@ void GL3SceneGraphRenderer::render(Node* node, Camera* camera) {
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 	glUseProgram(0);
+}
+
+IRenderer::RenderStats GL3SceneGraphRenderer::getRenderStats() const {
+	return render_stats;
 }

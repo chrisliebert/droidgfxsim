@@ -74,11 +74,20 @@ void GL2SceneGraphRenderer::walk_init_buffers(Node* node) {
 }
 
 void GL2SceneGraphRenderer::walk_render(Node* node) {
-	if(node == 0) return;
+	walk_render(node, glm::mat4(1.0f));
+}
+
+void GL2SceneGraphRenderer::walk_render(Node* node, const glm::mat4& parent_model) {
+	if(node == nullptr) return;
+	glm::mat4 current_model = parent_model;
 	if(node->type == NodeType::Geometry) {
 		GeometryNode* geometry_node = (GeometryNode*) node;
 		assert(geometry_node);
-		if(isSphereVisible(geometry_node) && vbos.find(geometry_node) != vbos.end()) {
+		current_model_matrix = current_model;
+		if(!isSphereVisible(geometry_node)) {
+			++render_stats.culled_nodes;
+		} else if(vbos.find(geometry_node) != vbos.end()) {
+			uploadModelUniforms(current_model);
 			GLuint vbo = vbos[geometry_node];
 			GLuint ibo = ibos[geometry_node];
 			glBindBuffer(GL_ARRAY_BUFFER, vbo);
@@ -90,6 +99,8 @@ void GL2SceneGraphRenderer::walk_render(Node* node) {
 			glEnableVertexAttribArray(2);
 			glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex),	BUFFER_OFFSET(6 * sizeof(float)));
 			glDrawElements(GL_TRIANGLES, (GLsizei)geometry_node->index_data.size(), GL_UNSIGNED_INT, BUFFER_OFFSET(0));
+			++render_stats.rendered_nodes;
+			++render_stats.draw_calls;
 			glDisableVertexAttribArray(2);
 			glDisableVertexAttribArray(1);
 			glDisableVertexAttribArray(0);
@@ -111,11 +122,11 @@ void GL2SceneGraphRenderer::walk_render(Node* node) {
 	} else if(node->type == NodeType::Transform) {
 		TransformNode* tn = (TransformNode*) node;
 		assert(tn);
-		uploadModelUniforms(tn->matrix);
+		current_model = parent_model * tn->matrix;
 	}
 	for(std::vector<Node*>::iterator it = node->children.begin(); it!=node->children.end(); ++it) {
 		Node* child = *it;
-		walk_render(child);
+		walk_render(child, current_model);
 	}
 }
 
@@ -129,6 +140,7 @@ GL2SceneGraphRenderer::GL2SceneGraphRenderer(std::map<std::string, Image*>& imag
 	diffuse_texture_uniform_location = -1;
 	current_model_matrix = glm::mat4(1.0f);
 	frame_modelview = glm::mat4(1.0f);
+	render_stats = {};
 
 	const unsigned char white_pixel[4] = { 255, 255, 255, 255 };
 	glGenTextures(1, &default_texture_id);
@@ -278,6 +290,7 @@ GL2SceneGraphRenderer::~GL2SceneGraphRenderer() {
 }
 
 void GL2SceneGraphRenderer::render(Node* node, Camera* camera) {
+	render_stats = {};
 	if(nullptr == node || nullptr == camera || shader_program == 0) return;
 	glUseProgram(shader_program);
 	walk_init_buffers(node);
@@ -315,4 +328,8 @@ void GL2SceneGraphRenderer::render(Node* node, Camera* camera) {
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 	glUseProgram(0);
+}
+
+IRenderer::RenderStats GL2SceneGraphRenderer::getRenderStats() const {
+	return render_stats;
 }

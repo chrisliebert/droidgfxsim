@@ -2,9 +2,9 @@ name: Continuous Integration Matrix
 
 on:
   push:
-    branches: [ master, main ]
+    branches: [ master, main, v2 ]
   pull_request:
-    branches: [ master, main ]
+    branches: [ master, main, v2 ]
   workflow_dispatch:
 
 concurrency:
@@ -69,6 +69,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libgl1-mesa-dev \
+            libgl1-mesa-dri \
             libglu1-mesa-dev \
             libxrandr-dev \
             libxinerama-dev \
@@ -100,13 +101,30 @@ jobs:
 
       - name: Run CTest with Xvfb
         run: |
-          xvfb-run -a ctest --test-dir build --output-on-failure
+          xvfb-run -a -s "-screen 0 1280x800x24" ctest --test-dir build --output-on-failure
 
       - name: Headless Desktop App Smoke Test
         run: |
-          if [ -f "./build/bin/desktop_app" ]; then
-            xvfb-run -a ./build/bin/desktop_app --headless || true
+          test -x "./build/bin/desktop_app"
+          if [ "${{ matrix.asan }}" = "ON" ]; then
+            export ASAN_OPTIONS=detect_leaks=0
           fi
+          xvfb-run -a -s "-screen 0 1280x800x24" ./build/bin/desktop_app --headless
+
+      - name: Upstream Bullet 3.25 Compatibility Build & Test
+        if: matrix.compiler == 'gcc-13'
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          cmake -S . -B build-compat -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON \
+            -DDROIDGFXSIM_USE_PATCHED_BULLET3=OFF
+          cmake --build build-compat --parallel
+          xvfb-run -a -s "-screen 0 1280x800x24" ctest --test-dir build-compat --output-on-failure
+          test -x "./build-compat/bin/desktop_app"
+          xvfb-run -a -s "-screen 0 1280x800x24" ./build-compat/bin/desktop_app --headless
 
   macos-build:
     name: macOS Apple Clang (C++20)

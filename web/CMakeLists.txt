@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.28)
 
+# Allow dependencies (e.g. Bullet) with older cmake policies to configure with modern CMake
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
+
 project(droidgfxsim_wasm LANGUAGES C CXX VERSION 1.0.0)
 
 # Resolve repository root
@@ -72,6 +75,38 @@ else()
     set(BULLET_INCLUDE_DIRS "${bullet3_SOURCE_DIR}/src")
 endif()
 
+# Dependencies: Dear ImGui
+if(EXISTS "${REPO_ROOT}/dependencies/imgui/imgui.h")
+    set(IMGUI_DIR "${REPO_ROOT}/dependencies/imgui")
+else()
+    include(FetchContent)
+    FetchContent_Declare(
+        imgui
+        GIT_REPOSITORY https://github.com/ocornut/imgui.git
+        GIT_TAG v1.91.5
+    )
+    FetchContent_MakeAvailable(imgui)
+    set(IMGUI_DIR "${imgui_SOURCE_DIR}")
+endif()
+
+if(IMGUI_DIR)
+    add_library(imgui STATIC
+        "${IMGUI_DIR}/imgui.cpp"
+        "${IMGUI_DIR}/imgui_demo.cpp"
+        "${IMGUI_DIR}/imgui_draw.cpp"
+        "${IMGUI_DIR}/imgui_tables.cpp"
+        "${IMGUI_DIR}/imgui_widgets.cpp"
+        "${IMGUI_DIR}/backends/imgui_impl_glfw.cpp"
+        "${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp"
+    )
+    target_include_directories(imgui SYSTEM PUBLIC
+        "${IMGUI_DIR}"
+        "${IMGUI_DIR}/backends"
+    )
+    target_compile_definitions(imgui PUBLIC EMSCRIPTEN=1)
+    target_compile_features(imgui PUBLIC cxx_std_20)
+endif()
+
 # Source files (GLAD is intentionally excluded for WebAssembly/WebGL2)
 set(WASM_SOURCES
     "${REPO_ROOT}/native/src/common/MathUtil.cc"
@@ -100,6 +135,9 @@ endif()
 if(EXISTS "${REPO_ROOT}/native/src/graphics/shadow_map.cc")
     list(APPEND WASM_SOURCES "${REPO_ROOT}/native/src/graphics/shadow_map.cc")
 endif()
+if(EXISTS "${REPO_ROOT}/native/src/graphics/particle_system.cc")
+    list(APPEND WASM_SOURCES "${REPO_ROOT}/native/src/graphics/particle_system.cc")
+endif()
 if(EXISTS "${REPO_ROOT}/native/src/physics/raycast_picker.cc")
     list(APPEND WASM_SOURCES "${REPO_ROOT}/native/src/physics/raycast_picker.cc")
 endif()
@@ -126,6 +164,13 @@ target_include_directories(droidgfxsim PRIVATE
     ${BULLET_INCLUDE_DIRS}
 )
 
+if(IMGUI_DIR)
+    target_include_directories(droidgfxsim PRIVATE
+        "${IMGUI_DIR}"
+        "${IMGUI_DIR}/backends"
+    )
+endif()
+
 target_compile_definitions(droidgfxsim PRIVATE
     EMSCRIPTEN=1
     DESKTOP_APP=1
@@ -137,6 +182,10 @@ target_link_libraries(droidgfxsim PRIVATE
     BulletCollision
     LinearMath
 )
+
+if(TARGET imgui)
+    target_link_libraries(droidgfxsim PRIVATE imgui)
+endif()
 
 # WebAssembly & Emscripten Linker Flags
 target_link_options(droidgfxsim PRIVATE

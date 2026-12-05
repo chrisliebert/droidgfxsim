@@ -10,6 +10,8 @@ int runPhysicsTests();
 int runRaycastTests();
 int runShadowMapTests();
 int runShaderManagerTests();
+int runParticleSystemTests();
+int runGLRendererTests();
 #if defined(DROIDGFXSIM_HAS_VULKAN) || defined(Vulkan_FOUND)
 int runVulkanTests();
 #endif
@@ -35,6 +37,8 @@ int main() {
         {"Raycast Picker & Dynamic Constraints", runRaycastTests},
         {"Shadow Map Matrices & PCF Filtering", runShadowMapTests},
         {"Shader Manager & Atomic Hot-Reload", runShaderManagerTests},
+        {"Particle System & Effects", runParticleSystemTests},
+        {"OpenGL Renderers & Live Context Telemetry", runGLRendererTests},
 #if defined(DROIDGFXSIM_HAS_VULKAN) || defined(Vulkan_FOUND)
         {"Vulkan Environment & Headless Initialization", runVulkanTests},
 #endif

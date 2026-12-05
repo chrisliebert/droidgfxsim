@@ -1,6 +1,10 @@
 // Copyright (C) 2017-2026 Chris Liebert
 
+#if defined(__EMSCRIPTEN__)
+#include <GLES3/gl3.h>
+#else
 #include <glad/glad.h>
+#endif
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cmath>
@@ -278,11 +282,15 @@ static GLFWwindow* createAppWindow(bool force_gl3, bool is_headless, bool vulkan
 
 	if (!vulkan_mode) {
 		glfwMakeContextCurrent(win);
+#if !defined(__EMSCRIPTEN__)
 		if (!gladLoadGLLoader((GLADloadproc) glfwGetProcAddress)) {
 			LOGE("Failed to initialize GLAD!");
 		}
 		glfwSwapInterval(0);
 		LOGI("OpenGL %i.%i initialized", GLVersion.major, GLVersion.minor);
+#else
+		LOGI("OpenGL WebGL2/GLES3 initialized");
+#endif
 		if (!is_headless) {
 			imgui_overlay.init(win);
 		}
@@ -291,7 +299,7 @@ static GLFWwindow* createAppWindow(bool force_gl3, bool is_headless, bool vulkan
 	return win;
 }
 
-static void renderImGuiWidgets(double frame_time, bool& reset_vk_cache) {
+static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, bool& reset_vk_cache) {
 	reset_vk_cache = false;
 	if (headless || !application || !imgui_overlay.isInitialized()) {
 		return;
@@ -302,103 +310,123 @@ static void renderImGuiWidgets(double frame_time, bool& reset_vk_cache) {
 	data.fps = fps;
 	data.frame_time_ms = static_cast<float>(frame_time * 1000.0);
 	data.rigid_body_count = application->getRigidBodyCount();
-	data.rendered_count = application->getRigidBodyCount();
+	if (renderer) {
+		const IRenderer::RenderStats stats = renderer->getRenderStats();
+		data.rendered_count = stats.rendered_nodes;
+		data.culled_count = stats.culled_nodes;
+		data.draw_calls = stats.draw_calls;
+	}
 
 	imgui_overlay.beginFrame();
 	imgui_overlay.renderHUD(data);
 
 	// Aerial Cascade Spawner & Telemetry (top-right, rendered first to measure dynamic bottom)
+	const ImGuiIO& io = ImGui::GetIO();
+	const float max_cascade_height = 460.0f;
 	ImGui::SetNextWindowBgAlpha(0.36f);
-	ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x - 12.0f, 12.0f), ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
-	ImGui::SetNextWindowSizeConstraints(ImVec2(430.0f, 0.0f), ImVec2(540.0f, 420.0f));
-	ImGui::Begin("Cascade Simulation", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
-	ImGui::PushItemWidth(190.0f);
-	ImGui::Checkbox("Continuous Cascade (C)", &application->cascade_mode_active);
-	ImGui::SliderFloat("Spawn Rate", &application->cascade_spawn_rate, 0.5f, 100.0f, "%.1f obj/s", ImGuiSliderFlags_Logarithmic);
-	ImGui::SliderInt("Pool Limit", &application->max_debris_pool, 20, 250, "%d objs");
-	ImGui::Separator();
-	ImGui::TextUnformatted("Physics Backend");
-	if (application->simulation) {
-		static int physics_backend_selection = -1;
-		if (physics_backend_selection < 0) {
-			physics_backend_selection = application->simulation->getBackend() ==
-					PhysicsBackend::GPU ? 1 : 0;
-		}
-		const bool gpu_available = physicsGpuAvailable(application->simulation);
+	ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, 12.0f), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+	ImGui::SetNextWindowSizeConstraints(ImVec2(430.0f, 0.0f), ImVec2(540.0f, max_cascade_height));
+	float cascade_bottom = 12.0f;
+	if (ImGui::Begin("Cascade Simulation", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+		ImGui::PushItemWidth(190.0f);
+		ImGui::Checkbox("Continuous Cascade (C)", &application->cascade_mode_active);
+		ImGui::SliderFloat("Spawn Rate", &application->cascade_spawn_rate, 0.5f, 100.0f, "%.1f obj/s", ImGuiSliderFlags_Logarithmic);
+		ImGui::SliderInt("Pool Limit", &application->max_debris_pool, 20, 250, "%d objs");
+		ImGui::Separator();
+		ImGui::TextUnformatted("Physics Backend");
+		if (application->simulation) {
+			static int physics_backend_selection = -1;
+			if (physics_backend_selection < 0) {
+				physics_backend_selection = application->simulation->getBackend() ==
+						PhysicsBackend::GPU ? 1 : 0;
+			}
+			const bool gpu_available = physicsGpuAvailable(application->simulation);
 
-		if (ImGui::RadioButton("CPU", physics_backend_selection == 0)) {
-			physics_backend_selection = 0;
-			setPhysicsBackend(application->simulation, false);
-		}
-		ImGui::SameLine();
-		if (ImGui::RadioButton("GPU", physics_backend_selection == 1)) {
-			physics_backend_selection = 1;
-			setPhysicsBackend(application->simulation, true);
-		}
+			if (ImGui::RadioButton("CPU", physics_backend_selection == 0)) {
+				physics_backend_selection = 0;
+				setPhysicsBackend(application->simulation, false);
+			}
+			ImGui::SameLine();
+			if (ImGui::RadioButton("GPU", physics_backend_selection == 1)) {
+				physics_backend_selection = 1;
+				setPhysicsBackend(application->simulation, true);
+			}
 
-		if (gpu_available) {
-			if (physicsGpuActive(application->simulation)) {
-				ImGui::TextUnformatted("Active: GPU");
-			} else if (physics_backend_selection == 1) {
-				if (application->getRigidBodyCount() >= kGpuPhysicsConservativeBodyFallbackThreshold) {
-					ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
-						"Large world (64+ bodies): CPU fallback active");
+			if (gpu_available) {
+				if (physicsGpuActive(application->simulation)) {
+					ImGui::TextUnformatted("Active: GPU");
+				} else if (physics_backend_selection == 1) {
+					ImGui::PushTextWrapPos(0.0f);
+					if (application->getRigidBodyCount() >= kGpuPhysicsConservativeBodyFallbackThreshold) {
+						ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
+							"Large world (64+ bodies): CPU fallback active");
+					} else {
+						ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
+							"Scene unsupported by GPU; fallback active: CPU");
+					}
+					ImGui::PopTextWrapPos();
 				} else {
-					ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
-						"Scene unsupported by GPU; fallback active: CPU");
+					ImGui::TextUnformatted("Active: CPU");
 				}
+			} else if (physics_backend_selection == 1) {
+				ImGui::PushTextWrapPos(0.0f);
+				ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
+					"GPU unavailable; fallback active: CPU");
+				ImGui::PopTextWrapPos();
 			} else {
 				ImGui::TextUnformatted("Active: CPU");
 			}
-		} else if (physics_backend_selection == 1) {
-			ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
-				"GPU unavailable; fallback active: CPU");
-		} else {
-			ImGui::TextUnformatted("Active: CPU");
 		}
+		if (ImGui::Button("Pour Wave (20)")) {
+			application->spawnSummitWave(20);
+		}
+		ImGui::SameLine();
+		ImGui::Text("Bodies: %d", application->getRigidBodyCount());
+		ImGui::PopItemWidth();
+		const float rendered_bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
+		const float content_bottom = std::min(
+			ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y + ImGui::GetStyle().WindowPadding.y,
+			ImGui::GetWindowPos().y + max_cascade_height);
+		cascade_bottom = std::max(rendered_bottom, content_bottom);
+	} else {
+		cascade_bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
 	}
-	if (ImGui::Button("Pour Wave (20)")) {
-		application->spawnSummitWave(20);
-	}
-	ImGui::SameLine();
-	ImGui::Text("Bodies: %d", application->getRigidBodyCount());
-	ImGui::PopItemWidth();
-	const float cascade_bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
 	ImGui::End();
 
 	// Particle System Telemetry & Interactive Controls (cleanly below Cascade Simulation)
 	static int ui_burst_count = 40;
-	const float particle_top_y = std::max(260.0f, cascade_bottom + 16.0f);
+	const float particle_top_y = cascade_bottom + 14.0f;
 	ImGui::SetNextWindowBgAlpha(0.36f);
-	ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x - 12.0f, particle_top_y), ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
+	ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, particle_top_y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
 	ImGui::SetNextWindowSizeConstraints(ImVec2(410.0f, 0.0f), ImVec2(540.0f, 340.0f));
-	ImGui::Begin("Particle FX & Telemetry", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
-	ImGui::Text("Particles: %zu / %zu", particle_system.getActiveCount(), particle_system.getMaxCapacity());
-	float frac = static_cast<float>(particle_system.getActiveCount()) / static_cast<float>(particle_system.getMaxCapacity());
-	ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f));
-	ImGui::PushItemWidth(180.0f);
-	ImGui::SliderInt("Burst", &ui_burst_count, 5, 200);
-	ImGui::PopItemWidth();
-	if (ImGui::Button("Spark Burst")) {
-		if (application && application->camera) {
-			particle_system.emitBurst(
-				application->camera->position + application->camera->direction * 5.0f,
-				glm::vec3(0.0f, 1.0f, 0.0f),
-				ui_burst_count,
-				glm::vec4(1.0f, 0.6f, 0.1f, 1.0f)
-			);
-		} else {
-			particle_system.emitBurst(
-				glm::vec3(0.0f, 2.0f, 0.0f),
-				glm::vec3(0.0f, 1.0f, 0.0f),
-				ui_burst_count,
-				glm::vec4(1.0f, 0.6f, 0.1f, 1.0f)
-			);
+	if (ImGui::Begin("Particle FX & Telemetry", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+		ImGui::Text("Particles: %zu / %zu", particle_system.getActiveCount(), particle_system.getMaxCapacity());
+		float frac = static_cast<float>(particle_system.getActiveCount()) / static_cast<float>(particle_system.getMaxCapacity());
+		ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f));
+		ImGui::PushItemWidth(180.0f);
+		ImGui::SliderInt("Burst", &ui_burst_count, 5, 200);
+		ImGui::PopItemWidth();
+		if (ImGui::Button("Spark Burst")) {
+			if (application && application->camera) {
+				particle_system.emitBurst(
+					application->camera->position + application->camera->direction * 5.0f,
+					glm::vec3(0.0f, 1.0f, 0.0f),
+					ui_burst_count,
+					glm::vec4(1.0f, 0.6f, 0.1f, 1.0f)
+				);
+			} else {
+				particle_system.emitBurst(
+					glm::vec3(0.0f, 2.0f, 0.0f),
+					glm::vec3(0.0f, 1.0f, 0.0f),
+					ui_burst_count,
+					glm::vec4(1.0f, 0.6f, 0.1f, 1.0f)
+				);
+			}
 		}
-	}
-	ImGui::SameLine();
-	if (ImGui::Button("Clear")) {
-		particle_system.clear();
+		ImGui::SameLine();
+		if (ImGui::Button("Clear")) {
+			particle_system.clear();
+		}
 	}
 	ImGui::End();
 
@@ -542,7 +570,11 @@ int main(int argc, char** argv) {
 					}
 
 					if (!renderer) {
+#if defined(__EMSCRIPTEN__)
+						if (force_gl2) {
+#else
 						if (force_gl2 || GLVersion.major < 3) {
+#endif
 							renderer = new GL2SceneGraphRenderer(application->images);
 						} else {
 							renderer = new GL3SceneGraphRenderer(application->images);
@@ -595,8 +627,8 @@ int main(int argc, char** argv) {
 				sequential_update_count++;
 
 				if (sequential_update_count > MAX_SEQUENTIAL_UPDATE_COUNT) {
-					application->render(renderer);
 					if (!using_vulkan) {
+						application->render(renderer);
 						application->renderDebug();
 						if (application->camera) {
 							glm::mat4 vp = application->camera->projection_matrix * application->camera->modelview_matrix;
@@ -614,7 +646,7 @@ int main(int argc, char** argv) {
 			if (application && renderer) {
 				if (using_vulkan) {
 					bool reset_vk_cache = false;
-					renderImGuiWidgets(frame_time, reset_vk_cache);
+					renderImGuiWidgets(frame_time, renderer, reset_vk_cache);
 					if (reset_vk_cache) {
 						syncVulkanSceneResources();
 					}
@@ -628,7 +660,7 @@ int main(int argc, char** argv) {
 					}
 
 					bool reset_vk_cache = false;
-					renderImGuiWidgets(frame_time, reset_vk_cache);
+					renderImGuiWidgets(frame_time, renderer, reset_vk_cache);
 					(void)reset_vk_cache;
 
 					glfwSwapBuffers(window);

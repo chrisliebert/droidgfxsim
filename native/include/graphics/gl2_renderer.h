@@ -27,15 +27,18 @@ protected:
 	Frustum frustum;
 	glm::mat4 current_model_matrix;
 	glm::mat4 frame_modelview;
+	RenderStats render_stats;
 
 	void uploadModelUniforms(const glm::mat4& model);
 	bool isSphereVisible(const GeometryNode* geometry_node) const;
 	void walk_init_buffers(Node* node);
 	void walk_render(Node* node);
+	void walk_render(Node* node, const glm::mat4& parent_model);
 public:
 	GL2SceneGraphRenderer(std::map<std::string, Image*>& images);
 	virtual ~GL2SceneGraphRenderer() override;
 	virtual void render(Node* node, Camera* camera) override;
+	virtual RenderStats getRenderStats() const override;
 };
 
 #endif //_GL2_RENDERER_H_

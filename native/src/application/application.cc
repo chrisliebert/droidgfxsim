@@ -618,12 +618,12 @@ void Application::step() {
 			trans = obj->getWorldTransform();
 		}
 
-		// Respawn dynamic falling bodies that roll off the arena bounds
+		// Respawn dynamic falling bodies that roll off the [-45.0, +45.0] arena perimeter
 		const btVector3& origin = trans.getOrigin();
 		if (body && body->getInvMass() > 0.0f &&
 		    !(body->getCollisionFlags() & btCollisionObject::CF_STATIC_OBJECT) &&
-		    (origin.y() < -15.0f || std::abs(origin.x()) > 42.0f ||
-		     origin.z() > 38.0f || origin.z() < -43.0f)) {
+		    (origin.y() < -15.0f || std::abs(origin.x()) > 45.5f ||
+		     origin.z() > 45.5f || origin.z() < -45.5f)) {
 			float rradius = 1.0f;
 			if (body->getCollisionShape()) {
 				btVector3 bs_center;

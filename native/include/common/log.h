@@ -8,7 +8,7 @@
   	#define	LOG_TAG    	"libglappjni"
 	#define	LOGI(...)	__android_log_print(ANDROID_LOG_INFO,LOG_TAG,__VA_ARGS__)
 	#define	LOGE(...)	__android_log_print(ANDROID_LOG_ERROR,LOG_TAG,__VA_ARGS__) 
-#elif defined(DESKTOP_APP)
+#elif defined(DESKTOP_APP) && !defined(__EMSCRIPTEN__)
 	#include <cstdio>
 	#include "glad/glad.h"
 	#define MAX_LOG_MESSAGE_LENGTH 4096

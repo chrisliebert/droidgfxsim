@@ -299,8 +299,8 @@ void ImGuiOverlay::renderHUD(const TelemetryData& data) {
 
     // HUD window configuration: sleek compact 2x-DPI translucent overlay anchored top-left
     ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(500.0f, 0.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(495.0f, 0.0f), ImVec2(550.0f, 760.0f));
+    ImGui::SetNextWindowSize(ImVec2(575.0f, 0.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(565.0f, 0.0f), ImVec2(620.0f, 760.0f));
     ImGui::SetNextWindowBgAlpha(0.36f);
 
     if (ImGui::Begin("droidgfxsim Telemetry & Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {

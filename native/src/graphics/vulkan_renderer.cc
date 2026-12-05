@@ -337,6 +337,8 @@ VulkanRenderer::VulkanRenderer()
     , uniformBufferMapped(nullptr)
     , defaultTexture{}
     , overlay_(nullptr)
+    , hasFrustum(false)
+    , renderStats{}
 {
 }
 
@@ -2030,7 +2032,28 @@ void VulkanRenderer::cleanup() {
     overlay_ = nullptr;
     framebufferResized = false;
     initialized = false;
+    hasFrustum = false;
+    renderStats = {};
 #endif
+}
+
+IRenderer::RenderStats VulkanRenderer::getRenderStats() const {
+    return renderStats;
+}
+
+bool VulkanRenderer::isSphereVisible(const scenegraph::GeometryNode* geomNode, const glm::mat4& model) const {
+    if (!hasFrustum || !geomNode || geomNode->radius <= 0.0f) {
+        return true;
+    }
+    const glm::vec3 worldCenter = glm::vec3(model * glm::vec4(
+        geomNode->center[0],
+        geomNode->center[1],
+        geomNode->center[2],
+        1.0f));
+    const float maxAxis = std::max(
+        glm::length(glm::vec3(model[0])),
+        std::max(glm::length(glm::vec3(model[1])), glm::length(glm::vec3(model[2]))));
+    return frustum.isSphereInside(worldCenter, geomNode->radius * maxAxis);
 }
 
 void VulkanRenderer::recordNodeDraw(VkCommandBuffer cmd, scenegraph::Node* node, const void* parentMatrix, VkDescriptorSet currentDescriptorSet, VkDescriptorSet& boundDescriptorSet) {
@@ -2057,27 +2080,33 @@ void VulkanRenderer::recordNodeDraw(VkCommandBuffer cmd, scenegraph::Node* node,
         auto* gn = static_cast<scenegraph::GeometryNode*>(node);
         if (gn && !gn->vertex_data.empty()) {
             ensureMeshBuffers(gn);
-            auto it = meshBuffers.find(gn);
-            if (it != meshBuffers.end() && it->second.vertexBuffer != VK_NULL_HANDLE) {
-                if (activeDesc != VK_NULL_HANDLE && activeDesc != boundDescriptorSet) {
-                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
-                                            0, 1, &activeDesc, 0, nullptr);
-                    boundDescriptorSet = activeDesc;
-                }
+            if (!isSphereVisible(gn, currentModel)) {
+                ++renderStats.culled_nodes;
+            } else {
+                auto it = meshBuffers.find(gn);
+                if (it != meshBuffers.end() && it->second.vertexBuffer != VK_NULL_HANDLE) {
+                    if (activeDesc != VK_NULL_HANDLE && activeDesc != boundDescriptorSet) {
+                        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+                                                0, 1, &activeDesc, 0, nullptr);
+                        boundDescriptorSet = activeDesc;
+                    }
 
-                PushConstantBlock pc{};
-                pc.model = currentModel;
-                vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PushConstantBlock), &pc);
+                    PushConstantBlock pc{};
+                    pc.model = currentModel;
+                    vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PushConstantBlock), &pc);
 
-                VkBuffer vertexBuffers[] = { it->second.vertexBuffer };
-                VkDeviceSize offsets[] = { 0 };
-                vkCmdBindVertexBuffers(cmd, 0, 1, vertexBuffers, offsets);
+                    VkBuffer vertexBuffers[] = { it->second.vertexBuffer };
+                    VkDeviceSize offsets[] = { 0 };
+                    vkCmdBindVertexBuffers(cmd, 0, 1, vertexBuffers, offsets);
 
-                if (it->second.indexBuffer != VK_NULL_HANDLE && it->second.indexCount > 0) {
-                    vkCmdBindIndexBuffer(cmd, it->second.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
-                    vkCmdDrawIndexed(cmd, it->second.indexCount, 1, 0, 0, 0);
-                } else {
-                    vkCmdDraw(cmd, it->second.vertexCount, 1, 0, 0);
+                    if (it->second.indexBuffer != VK_NULL_HANDLE && it->second.indexCount > 0) {
+                        vkCmdBindIndexBuffer(cmd, it->second.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                        vkCmdDrawIndexed(cmd, it->second.indexCount, 1, 0, 0, 0);
+                    } else {
+                        vkCmdDraw(cmd, it->second.vertexCount, 1, 0, 0);
+                    }
+                    ++renderStats.rendered_nodes;
+                    ++renderStats.draw_calls;
                 }
             }
         }
@@ -2093,6 +2122,11 @@ void VulkanRenderer::recordNodeDraw(VkCommandBuffer cmd, scenegraph::Node* node,
 
 void VulkanRenderer::recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageIndex, scenegraph::Node* rootNode, Camera* camera) {
 #if defined(DROIDGFXSIM_HAS_VULKAN)
+    renderStats = {};
+    hasFrustum = (camera != nullptr);
+    if (camera != nullptr) {
+        frustum.update(camera->projection_matrix * camera->modelview_matrix);
+    }
     if (uniformBufferMapped != nullptr) {
         FrameUBO ubo{};
         const glm::mat4 glToVkClip(
@@ -2178,6 +2212,7 @@ void VulkanRenderer::recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageInde
 
 void VulkanRenderer::render(scenegraph::Node* node, Camera* camera) {
 #if defined(DROIDGFXSIM_HAS_VULKAN)
+    renderStats = {};
     if (!initialized || device == VK_NULL_HANDLE) {
         return;
     }

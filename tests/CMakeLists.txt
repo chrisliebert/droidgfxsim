@@ -12,6 +12,8 @@ set(TEST_SOURCES
     test_raycast.cc
     test_shadow_map.cc
     test_shader_manager.cc
+    test_particle_system.cc
+    test_gl_renderer.cc
 )
 
 if(NOT Vulkan_FOUND)
@@ -50,10 +52,13 @@ add_test(
     WORKING_DIRECTORY "${PROJECT_ROOT}/app/src/main/assets"
 )
 
+# Bullet3 OpenCL GPU probe test (inherits PUBLIC DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL=1
+# from droidgfxsim_core when patched Bullet3 OpenCL extensions are active)
 if(TARGET Bullet3OpenCL_clew)
     add_executable(bullet_opencl_gpu_test test_bullet_opencl.cc)
     target_compile_definitions(bullet_opencl_gpu_test PRIVATE B3_USE_CLEW=1)
     target_link_libraries(bullet_opencl_gpu_test PRIVATE droidgfxsim_core)
+    target_compile_features(bullet_opencl_gpu_test PRIVATE cxx_std_20)
     add_test(
         NAME bullet_opencl_gpu_test
         COMMAND bullet_opencl_gpu_test
