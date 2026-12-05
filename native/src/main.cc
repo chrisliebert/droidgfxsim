@@ -300,7 +300,7 @@ static GLFWwindow* createAppWindow(bool force_gl3, bool is_headless, bool vulkan
 		if (!gladLoadGLLoader((GLADloadproc) glfwGetProcAddress)) {
 			LOGE("Failed to initialize GLAD!");
 		}
-		glfwSwapInterval(0);
+		glfwSwapInterval(1);
 		LOGI("OpenGL %i.%i initialized", GLVersion.major, GLVersion.minor);
 #else
 		LOGI("OpenGL WebGL2/GLES3 initialized");
@@ -456,6 +456,20 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 	if (application && application->camera &&
 	    std::abs(controls.camera_fov - application->camera->fov_degrees) > 0.01f) {
 		application->setCameraFov(controls.camera_fov);
+	}
+	if (controls.vsync_changed) {
+		controls.vsync_changed = false;
+		if (using_vulkan) {
+#if defined(DROIDGFXSIM_ENABLE_VULKAN)
+			if (g_vk_renderer) {
+				g_vk_renderer->setVSync(controls.vsync_enabled);
+			}
+#endif
+		} else {
+#if !defined(__EMSCRIPTEN__)
+			glfwSwapInterval(controls.vsync_enabled ? 1 : 0);
+#endif
+		}
 	}
 
 	imgui_overlay.endFrame();
@@ -691,6 +705,9 @@ int main(int argc, char** argv) {
 
 		if (!headless) {
 			imgui_overlay.shutdown();
+		}
+		if (!using_vulkan) {
+			particle_system.cleanupGL();
 		}
 
 		if (window) {

@@ -310,6 +310,9 @@ void ImGuiOverlay::renderHUD(const TelemetryData& data) {
         // Section 1: Telemetry Dashboard
         if (ImGui::CollapsingHeader("Telemetry & Profiling", ImGuiTreeNodeFlags_DefaultOpen)) {
             ImGui::TextColored(ImVec4(0.2f, 0.9f, 0.4f, 1.0f), "FPS: %d (%.2f ms)", telemetry.fps, telemetry.frame_time_ms);
+            if (ImGui::Checkbox("VSync (Cap FPS)", &controls.vsync_enabled)) {
+                controls.vsync_changed = true;
+            }
 
             char overlay[64];
             std::snprintf(overlay, sizeof(overlay), "avg %.1fms (%.1f - %.1f)", avg_frame_time, min_frame_time, max_frame_time);

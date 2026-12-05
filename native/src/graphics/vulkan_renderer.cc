@@ -315,6 +315,7 @@ VulkanRenderer::VulkanRenderer()
     , isHeadless(true)
     , initialized(false)
     , framebufferResized(false)
+    , vsync_enabled(true)
     , graphicsQueueFamilyIndex(0)
     , presentQueueFamilyIndex(0)
     , swapChainExtent{1200, 800}
@@ -886,6 +887,15 @@ void VulkanRenderer::onResize(int width, int height) {
     framebufferResized = true;
 }
 
+void VulkanRenderer::setVSync(bool enabled) {
+    if (vsync_enabled != enabled) {
+        vsync_enabled = enabled;
+        if (!isHeadless && initialized) {
+            framebufferResized = true;
+        }
+    }
+}
+
 void VulkanRenderer::clearMeshCache() {
 #if defined(DROIDGFXSIM_HAS_VULKAN)
     if (device != VK_NULL_HANDLE) {
@@ -1259,7 +1269,21 @@ bool VulkanRenderer::createSwapChain() {
 
     createInfo.preTransform = capabilities.currentTransform;
     createInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    createInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    VkPresentModeKHR selectedPresentMode = VK_PRESENT_MODE_FIFO_KHR;
+    if (!vsync_enabled) {
+        uint32_t presentModeCount = 0;
+        vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, nullptr);
+        if (presentModeCount > 0) {
+            std::vector<VkPresentModeKHR> presentModes(presentModeCount);
+            vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, presentModes.data());
+            if (std::find(presentModes.begin(), presentModes.end(), VK_PRESENT_MODE_IMMEDIATE_KHR) != presentModes.end()) {
+                selectedPresentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+            } else if (std::find(presentModes.begin(), presentModes.end(), VK_PRESENT_MODE_MAILBOX_KHR) != presentModes.end()) {
+                selectedPresentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+            }
+        }
+    }
+    createInfo.presentMode = selectedPresentMode;
     createInfo.clipped = VK_TRUE;
 
     VkResult res = vkCreateSwapchainKHR(device, &createInfo, nullptr, &swapChain);

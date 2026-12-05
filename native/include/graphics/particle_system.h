@@ -47,10 +47,10 @@ public:
     [[nodiscard]] size_t getActiveCount() const;
     [[nodiscard]] size_t getMaxCapacity() const { return max_capacity_; }
     void clear();
+    void cleanupGL();
 
 private:
     void initGL();
-    void cleanupGL();
 
     std::vector<Particle> particles_;
     std::vector<ParticleVertex> vertex_buffer_;

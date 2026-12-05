@@ -137,6 +137,12 @@
 | T119 | L4 | agent-L4-1 | tests/test_vulkan.cc, tests/test_physics.cc | merged | `cmake --build build --config Debug && cmake --build build --config Release && ctest --test-dir build -C Release --output-on-failure` | Added `<cstdint>` (`test_vulkan.cc`) and `Test 12` regression cases covering `supportsWorld` parity (`CF_NO_CONTACT_RESPONSE`, `angularFactor`, per-body gravity), empty-world failure cache invalidation, and GPU `ISLAND_SLEEPING` body activation (`test_physics.cc`); passed Clang C++20 patched & CPU-only syntax checks, Debug (`80.75s`+`0.72s`) & Release (`17.72s`+`0.70s`) CTest `2/2`, 4 headless modes, and isolated upstream `3.25` compat CTest (`unit_tests` `12.40s`, GPU test skip `77`, `--headless --gpu-physics` exit `0`) |
 | T120 | L5 | orchestrator | BACKLOG.md | merged | `git diff --check ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure` | Synchronized `T116`–`T120` board rows and detailed implementation specs in `BACKLOG.md`; verified original line endings, `git diff --check` exit `0`, untouched `dependencies/bullet`, and final post-edit Release build + CTest `2/2` pass |
 | T121 | L5 | orchestrator | README (delete), README.md, BACKLOG.md | merged | `git diff --check ; ctest --test-dir build -C Release --output-on-failure` | Consolidated legacy `README` into `README.md`, removed `README`, rewrote `README.md` in direct human technical prose (removing hype/AI phrasing and emojis while preserving `gles3jni`/AOSP Apache-2.0/MIT/dependency attributions and build notes), verified zero broken links, preserved EOLs, and passed Release CTest `2/2` |
+| T122 | L1 | orchestrator | app/build.gradle | merged | `git diff --check -- app/build.gradle` | Pinned `ndkVersion '26.1.10909125'` in `app/build.gradle` matching `.github/workflows/ci.yml` so AGP 8.2.2 uses the installed NDK 26 rather than defaulting to NDK 25 |
+| T123 | L3 | orchestrator | native/src/physics/simulation.cc, BACKLOG.md | merged | `clang++ -fsyntax-only -std=c++20 -D__ANDROID__=1 ... ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure` | Guarded fallback `AssetManager mgr;` in `Simulation::parseXMLNode` under `#if !defined(__ANDROID__)` (falling back to `generateProcedural` on Android standalone `Simulation` parse), fixing Android NDK compile error at `simulation.cc:1266`; all 15 Android `.cc` JNI sources + `gl3stub_wrapper.c`, `git diff --check`, and Release CTest `2/2` passed |
+| T124 | L2 | orchestrator | native/include/graphics/particle_system.h, native/src/main.cc, BACKLOG.md | merged | `cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure ; .\build\bin\Release\desktop_app.exe --headless` | Exposed `ParticleSystem::cleanupGL()` and called it inside `main()` before `glfwDestroyWindow`/`glfwTerminate` when using OpenGL, preventing global `~ParticleSystem()` from calling `glDeleteVertexArrays`/`glDeleteBuffers`/`glDeleteProgram` after `glfwTerminate()` unloaded Mesa/GLX (`SIGSEGV` exit 139 in `gcc-13` Release headless smoke); Release build, CTest `2/2`, and 4 headless modes passed |
+| T125 | L2 | orchestrator | native/include/graphics/imgui_overlay.h, native/src/graphics/imgui_overlay.cc, native/include/graphics/vulkan_renderer.h, native/src/graphics/vulkan_renderer.cc, native/src/main.cc | merged | `cmake --build build --config Release` | Unified default VSync ON across OpenGL (`glfwSwapInterval(1)`) and Vulkan (`VK_PRESENT_MODE_FIFO_KHR`), added `VSync (Cap FPS)` checkbox in `ImGuiOverlay` (`SimulationControls::vsync_enabled`/`vsync_changed`), and implemented `VulkanRenderer::setVSync(bool)` (`VK_PRESENT_MODE_IMMEDIATE_KHR`/`MAILBOX` fallback when OFF + swapchain recreate) + live `glfwSwapInterval` toggle |
+| T126 | L4 | orchestrator | tests/test_vulkan.cc | merged | `cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure` | Added `VulkanRenderer::isVSyncEnabled()` default-ON and `setVSync()` toggle assertions in `tests/test_vulkan.cc`; Release build, CTest `2/2`, and `--headless` / `--vulkan --headless` passed |
+| T127 | L5 | orchestrator | BACKLOG.md | merged | `git diff --check ; ctest --test-dir build -C Release --output-on-failure` | Recorded `T125`–`T127` in `BACKLOG.md` and ran final post-edit `git diff --check` and Release CTest verification |
 
 ---
 
@@ -1275,6 +1281,49 @@ Demonstrating both **Android NDK** and **iOS native C++20** in a single engine p
   1. Merged `README` details (AOSP `gles3jni` origin, Apache 2.0 `gl3stub_*` files, `stb_image.h`/`rapidxml.hpp`/GLAD attributions, MIT license, `app/src/main/assets` note, separate Debug/Release build dirs for single-config generators) into `README.md` and deleted `README`.
   2. Removed promotional headings, emojis, and stale `11/11` badge from `README.md`, keeping accurate feature, control, architecture, build, and test documentation.
 - **Verification Command:** `git diff --check ; ctest --test-dir build -C Release --output-on-failure`
+
+---
+
+### T122–T123: Fix Android NDK `Simulation::parseXMLNode` `AssetManager` Compile Error & Pin NDK 26 (Lanes L1 & L3)
+- **Objective:** Fix the `Android NDK Gradle Build` failure (`simulation.cc:1266` default-constructing `AssetManager` on Android) and pin `ndkVersion '26.1.10909125'` in `app/build.gradle`.
+- **Files Owned:**
+  - `app/build.gradle`
+  - `native/src/physics/simulation.cc`
+  - `BACKLOG.md`
+- **Implementation Details:**
+  1. Guarded fallback `AssetManager mgr;` in `Simulation::parseXMLNode()` under `#if !defined(__ANDROID__)`, using `hf->generateProcedural(...)` when compiled on Android without `Application`.
+  2. Added `ndkVersion '26.1.10909125'` to `app/build.gradle` matching `.github/workflows/ci.yml`.
+- **Verification Command:** `clang++ -fsyntax-only -std=c++20 -D__ANDROID__=1 ... ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure`
+
+---
+
+### T124: ParticleSystem GL Teardown Before `glfwTerminate` (`main.cc`, Lane L2)
+- **Objective:** Prevent global `~ParticleSystem()` from invoking OpenGL deletion functions after `glfwDestroyWindow` / `glfwTerminate` unloads the GL context/driver.
+- **Files Owned:**
+  - `native/include/graphics/particle_system.h`
+  - `native/src/main.cc`
+  - `BACKLOG.md`
+- **Implementation Details:**
+  1. Made `ParticleSystem::cleanupGL()` public and added `if (!using_vulkan) { particle_system.cleanupGL(); }` before `glfwDestroyWindow(window)` and `glfwTerminate()` in `main()`.
+- **Verification Command:** `cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure ; .\build\bin\Release\desktop_app.exe --headless`
+
+---
+
+### T125–T127: Unified Default VSync ON & HUD VSync Toggle Across OpenGL and Vulkan (Lanes L2, L4, L5)
+- **Objective:** Align OpenGL and Vulkan default frame pacing (VSync ON by default) and expose a live `VSync (Cap FPS)` checkbox in the HUD for both backends.
+- **Files Owned:**
+  - `native/include/graphics/imgui_overlay.h`
+  - `native/src/graphics/imgui_overlay.cc`
+  - `native/include/graphics/vulkan_renderer.h`
+  - `native/src/graphics/vulkan_renderer.cc`
+  - `native/src/main.cc`
+  - `tests/test_vulkan.cc`
+  - `BACKLOG.md`
+- **Implementation Details:**
+  1. Changed OpenGL startup in `main.cc` from `glfwSwapInterval(0)` to `glfwSwapInterval(1)` so both OpenGL and Vulkan (`VK_PRESENT_MODE_FIFO_KHR`) cap to display refresh by default.
+  2. Added `vsync_enabled`/`vsync_changed` to `SimulationControls` (`VSync (Cap FPS)` checkbox in `Telemetry & Profiling`), wiring OpenGL to `glfwSwapInterval(controls.vsync_enabled ? 1 : 0)` and Vulkan to `VulkanRenderer::setVSync(bool)` (selecting `VK_PRESENT_MODE_IMMEDIATE_KHR` -> `VK_PRESENT_MODE_MAILBOX_KHR` -> `VK_PRESENT_MODE_FIFO_KHR` when disabled and flagging swapchain recreation).
+  3. Added default-ON & toggle checks in `tests/test_vulkan.cc` and updated `BACKLOG.md`.
+- **Verification Command:** `git diff --check ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure`
 
 ---
 

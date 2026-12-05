@@ -76,6 +76,8 @@ public:
     void setOverlay(ImGuiOverlay* overlay);
     ImGuiVulkanInitInfo getImGuiInitInfo() const;
     void onResize(int width, int height);
+    void setVSync(bool enabled);
+    bool isVSyncEnabled() const { return vsync_enabled; }
     void clearMeshCache();
 
     // Helper initialization methods
@@ -120,6 +122,7 @@ private:
     bool isHeadless;
     bool initialized;
     bool framebufferResized;
+    bool vsync_enabled;
     uint32_t graphicsQueueFamilyIndex;
     uint32_t presentQueueFamilyIndex;
     VkExtent2D swapChainExtent;

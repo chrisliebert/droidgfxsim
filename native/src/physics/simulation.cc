@@ -1263,9 +1263,13 @@ void Simulation::parseXMLNode(rapidxml::xml_node<>* my_xml_node, scenegraph::Nod
 					? scenegraph::find_transform_node(terrain_name, scenegraph_root)
 					: nullptr;
 				if (trans_node) {
-					AssetManager mgr;
 					auto hf = std::make_unique<droidgfxsim::HeightmapTerrain>();
+#if !defined(__ANDROID__)
+					AssetManager mgr;
 					hf->loadFromPNG(heightmap, &mgr, width, length, scale_x, scale_z, min_height, max_height);
+#else
+					hf->generateProcedural(width, length, scale_x, scale_z, min_height, max_height);
+#endif
 					addTerrainNode(trans_node, std::move(hf));
 				}
 			}
