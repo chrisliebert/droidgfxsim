@@ -11,6 +11,8 @@
 #endif
 #include <glm/gtx/quaternion.hpp>
 
+#include "BulletCollision/CollisionShapes/btShapeHull.h"
+
 #include "application/application.h"
 #include "common/log.h"
 #include "physics/raycast_picker.h"
@@ -38,6 +40,21 @@ bool detachAndDestroyTransformNode(scenegraph::Node* parent, const std::string& 
 		}
 	}
 	return false;
+}
+
+void collectMaterialTextures(scenegraph::Node* node,
+                             std::map<std::string, Image*>& images,
+                             AssetManager* asset_manager) {
+	if (!node) return;
+	if (auto* mat = dynamic_cast<scenegraph::MaterialNode*>(node)) {
+		if (!mat->diffuse_texture.empty() && images.find(mat->diffuse_texture) == images.end()) {
+			Image* img = new Image(mat->diffuse_texture.c_str(), asset_manager);
+			images.insert(std::make_pair(mat->diffuse_texture, img));
+		}
+	}
+	for (scenegraph::Node* child : node->children) {
+		collectMaterialTextures(child, images, asset_manager);
+	}
 }
 
 float unitRand() {
@@ -364,6 +381,7 @@ void Application::spawnDynamicDebris(float x, float y, float z, float radius, fl
 		PhysicsNode* pn = spawned_debris_nodes[debris_recycle_index];
 		debris_recycle_index = (debris_recycle_index + 1) % spawned_debris_nodes.size();
 		if (pn && pn->body) {
+			bindPhysicsUserPointer(pn->body, pn);
 			btTransform trans;
 			trans.setIdentity();
 			trans.setOrigin(btVector3(x, y, z));
@@ -500,6 +518,17 @@ void Application::spawnDynamicDebris(float x, float y, float z, float radius, fl
 			for (const auto& v : geom_node->vertex_data) {
 				hull->addPoint(btVector3(v.position[0], v.position[1], v.position[2]), false);
 			}
+			if (hull->getNumPoints() > 64) {
+				btShapeHull shape_hull(hull);
+				if (shape_hull.buildHull(0.01f) && shape_hull.numVertices() >= 4) {
+					btConvexHullShape* simplified = new btConvexHullShape(
+						reinterpret_cast<const btScalar*>(shape_hull.getVertexPointer()),
+						shape_hull.numVertices(),
+						sizeof(btVector3));
+					delete hull;
+					hull = simplified;
+				}
+			}
 			hull->recalcLocalAabb();
 			hull->setMargin(0.01f);
 			shape = hull;
@@ -587,6 +616,7 @@ void Application::spawnDynamicDebris(float x, float y, float z, float radius, fl
 		pn->body = body;
 		pn->mass = btScalar(mass);
 		pn->transform_node = trans_node;
+		bindPhysicsUserPointer(body, pn);
 
 		int obj_idx = simulation->dynamics_world->getNumCollisionObjects() - 1;
 		simulation->collision_node_index.insert(std::make_pair(obj_idx, pn));
@@ -616,12 +646,12 @@ void Application::step() {
 			trans = obj->getWorldTransform();
 		}
 
-		// Respawn dynamic falling bodies that roll off the arena bounds
+		// Respawn dynamic falling bodies that roll off the [-45.0, +45.0] arena perimeter
 		const btVector3& origin = trans.getOrigin();
 		if (body && body->getInvMass() > 0.0f &&
 		    !(body->getCollisionFlags() & btCollisionObject::CF_STATIC_OBJECT) &&
-		    (origin.y() < -15.0f || std::abs(origin.x()) > 42.0f ||
-		     origin.z() > 38.0f || origin.z() < -43.0f)) {
+		    (origin.y() < -15.0f || std::abs(origin.x()) > 45.5f ||
+		     origin.z() > 45.5f || origin.z() < -45.5f)) {
 			float rradius = 1.0f;
 			if (body->getCollisionShape()) {
 				btVector3 bs_center;
@@ -640,15 +670,20 @@ void Application::step() {
 			applyDownhillVelocity(body, vx_small);
 		}
 
-		auto itr = simulation->collision_node_index.find(j);
-		if (itr != simulation->collision_node_index.end() && itr->second->mass > 0.f) {
+		// Sleeping bodies have not moved. Skip the graphics sync hot path.
+		if (!body || !body->isActive()) {
+			continue;
+		}
+
+		PhysicsNode* node = static_cast<PhysicsNode*>(body->getUserPointer());
+		if (node && node->mass > 0.f && node->transform_node) {
 			btVector3 origin_bt = trans.getOrigin();
 			glm::vec3 pos((float) origin_bt.x(), (float) origin_bt.y(), (float) origin_bt.z());
 			glm::mat4 pos_mat = glm::translate(glm::mat4(1.0f), pos);
 			btQuaternion rotation_bt = trans.getRotation();
 			glm::quat quat(rotation_bt.w(), rotation_bt.x(), rotation_bt.y(), rotation_bt.z());
 			glm::mat4 rotation = glm::toMat4(quat);
-			itr->second->transform_node->matrix = pos_mat * rotation;
+			node->transform_node->matrix = pos_mat * rotation;
 		}
 	}
 
@@ -753,6 +788,11 @@ bool Application::loadScenePreset(int preset_index) {
 		}
 	}
 	return result;
+}
+
+void Application::reloadImages() {
+	if (!scenegraph_root || !asset_manager) return;
+	collectMaterialTextures(scenegraph_root, images, asset_manager);
 }
 
 int Application::getRigidBodyCount() const {

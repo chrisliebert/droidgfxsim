@@ -1,262 +1,173 @@
-# droidgfxsim — Modern C++20 3D Physics Simulation & Graphics Engine
+# droidgfxsim
 
-[![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://en.wikipedia.org/wiki/C%2B%2B20)
-[![CMake 3.28+](https://img.shields.io/badge/CMake-3.28+-064F8C.svg)](https://cmake.org)
-[![CI Matrix: 5 Platforms](https://img.shields.io/badge/CI%20Matrix-5%20Platforms-brightgreen.svg)](.github/workflows/ci.yml)
-[![Tests: 100% Pass](https://img.shields.io/badge/Tests-100%25%20Pass%20(11%2F11%20Suites)-success.svg)](tests/)
-[![Zero-Leak Certified](https://img.shields.io/badge/Memory-Zero--Leak%20Certified-darkgreen.svg)](doc/Architecture.md#5-memory-lifecycle--modern-c20-architecture)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+Cross-platform C++20 3D graphics and Bullet Physics simulation engine targeting Desktop (Windows, Linux, macOS), Android, WebAssembly, and iOS.
 
----
+Live browser build: https://chrisliebert.github.io/droidgfxsim/
 
-### 🚀 Direct WebAssembly Demo
-[![Try Live WebAssembly Demo](https://img.shields.io/badge/🎮_Live_Demo-Play_in_Browser_(WebAssembly)-blueviolet?style=for-the-badge&logo=webassembly)](https://chrisliebert.github.io/droidgfxsim/)
+![droidgfxsim simulation running the hillside cascade with telemetry HUD](screenshot.png)
 
-> **[▶ Click Here to Launch Live WebAssembly Demo in Your Browser](https://chrisliebert.github.io/droidgfxsim/)**  
-> *Zero installation required. Runs at 60 FPS in any modern desktop or mobile browser via WebAssembly & WebGL 2.0.*
+## Overview
 
----
+`droidgfxsim` loads XML-defined 3D scenes (`app/src/main/assets/data.xml`), Wavefront `.obj`/`.mtl` meshes, and PNG heightfields/textures, synchronizing Bullet rigid-body physics with scene-graph rendering across OpenGL 3.3 Core, OpenGL ES 2.0/3.0, and Vulkan 1.3. The Android target uses JNI and `GLSurfaceView` (originally derived from the AOSP [`gles3jni`](https://github.com/googlesamples/android-ndk/tree/master/gles3jni) sample), while desktop and WebAssembly builds use GLFW 3.
 
-## ⚡ 10-Second Recruiter Hook
+### Implemented Features
 
-`droidgfxsim` is a modular, high-performance cross-platform 3D graphics and physics simulation engine authored in modern **C++20**. Designed as a production-grade portfolio centerpiece, it showcases real-time directional soft shadows ($3\times3$ PCF), tactile rigid-body spring dragging, continuous collision detection (CCD), atomic runtime shader hot-reloading, exact $O(N)$ Welzl bounding spheres, and in-engine Dear ImGui telemetry.
+- **Rendering Backends:**
+  - **OpenGL 3.3 Core (`--gl3`, default) & OpenGL ES 2.0 (`--gl2`):** Shared `IRenderer` interface with VAO/VBO/IBO management, Gribb-Hartmann frustum culling, exact Welzl bounding spheres, Blinn-Phong directional lighting, world-space micro-grain modulation, and Rayleigh horizon fog.
+  - **Vulkan 1.3 (`--vulkan`):** Windowed (`GLFW_NO_API`) and `--headless` offscreen rendering with `D32_SFLOAT` depth buffering, precompiled SPIR-V shaders, two-tier staging-to-VRAM buffers, frustum culling, and `ImGui_ImplVulkan` overlay rendering (falls back to OpenGL if unsupported).
+  - **Shadows, Particles & Hot-Reloading:** `2048x2048` directional shadow map with 3x3 PCF filtering, impact-driven particle sparks (`ParticleSystem`), Bullet wireframe/AABB/contact debug drawing (`F1`), and atomic runtime GLSL shader hot-reloading (`R` key).
+- **Physics & Terrain:**
+  - **Bullet Physics + Optional OpenCL GPU Path (`--gpu-physics`):** Supports CPU Bullet and an OpenCL GPU rigid-body mode selectable via CLI or the in-engine `Cascade Simulation` HUD. Worlds with 64 or more collision objects or unsupported features (constraints, kinematic bodies, per-body gravity, pending forces, unsupported shapes) fall back automatically to CPU Bullet. Android conditionally uses `Bullet3OpenCL_clew` (`libOpenCL.so`) when available and falls back to CPU otherwise.
+  - **Heightfield Terrain & Dynamic Props:** `121x121` `btHeightfieldTerrainShape` loaded from `terrain_heightmap.png` (with a procedural fallback if missing), sharing quad diagonals between collision and rendering. Continuous hillside cascade (`C` key) streams spheres, crates, crystals, boulders, rooks, gliders, and 8-sphere compound tori into a configurable recycled pool (`20`–`250` bodies) with swept-sphere CCD enabled across dynamic bodies.
+  - **Presets & Interaction:** 4 built-in presets (`1`–`4`: Jenga Tower, Wrecking Ball, Compound Shapes, 500-Body Stress Test), right-click raycast spring picking (`btPoint2PointConstraint`), and camera-launched cannonballs (`Spacebar`).
+- **HUD & Asset Safety:** Dear ImGui overlay (2x DPI scaled, translucent dark panels) displaying frame times, `IRenderer::RenderStats` (`Drawn`, `Culled`, `Calls`), Camera FOV (`20°–100°`), physics controls, and cascade spawner sliders. `AssetManager` sanitizes relative asset paths and performs bounded binary reads.
 
-![droidgfxsim Live Simulation — Hillside Cascade & Translucent HUD](screenshot.png)
+## Controls
 
-### Key Engineering Highlights
-- 🌋 **Next-Gen Vulkan 1.3 Architecture (`--vulkan`):** Modern low-overhead explicit rendering backend alongside OpenGL 3.3 and GLES 2.0. Explicit physical device selection, dedicated graphics/compute queues, two-tier memory model (Host-visible staging buffer mapped to Device-local VRAM), pipeline barriers, and pre-compiled SPIR-V shaders.
-- 🌊 **Continuous Aerial Cascade & Multi-Tier Restitution Scattering:** 16-sphere multi-tier dynamic cascade staggered vertically up to $60\,\text{m}$ with boosted coefficient of restitution ($\epsilon = 0.82$, conserving $67.2\%$ kinetic energy per bounce). Interactive Continuous Aerial Cascade Mode (`C` key toggle and ImGui telemetry controls) injecting perpetual kinetic energy, multi-frequency physical dispersion, and high-velocity ricochets.
-- 💥 **Physics Destruction & Dynamic Constraints:** 4 distinct physical presets including a 34-block Jenga demolition tower, a suspended wrecking ball pendulum, rolling compound shapes, and a 500-rigid-body stress test.
-- 🎯 **Tactile Raycast Manipulation & Projectiles:** 3D unprojected mouse raycast picking with dynamic `btPoint2PointConstraint` dragging; camera-launched cannonballs ($35\,\text{m/s}$) with continuous collision detection (`setCcdMotionThreshold`) to prevent tunneling.
-- ✨ **Dynamic Impact Particle Sparks:** High-impulse physics collision events and projectile impacts generate dynamic particle sparks with kinetic velocity, gravity, drag, and alpha fading.
-- ☀️ **Real-Time Directional Soft Shadows ($3\times3$ PCF):** $2048\times2048$ depth FBO, front-face culling to eliminate shadow acne, slope-scaled depth bias ($\text{bias} = \max(0.005 \cdot (1 - \mathbf{n} \cdot \mathbf{l}), 0.0005)$), and 9-tap Percentage-Closer Filtering.
-- 📊 **In-Engine Dear ImGui Telemetry HUD:** Real-time frametime profiler graph, active rigid body counter, culled vs rendered mesh statistics, and interactive sliders for gravity, restitution, friction coefficients, and simulation time-scale ($0.1\times$ to $2.0\times$).
-- 🔄 **Non-Crashing Atomic Shader Hot-Reloading:** File-based shaders (`standard.vert/frag`, `shadow.vert/frag`) reload dynamically (`R` key) with staging compilation and syntax error validation that preserves active shaders on errors.
-- 🛡️ **Engine-Wide Continuous Collision Detection (CCD) & Sub-Surface Containment:** Swept-sphere continuous collision detection configured across all dynamic rigid bodies (`setCcdMotionThreshold`, `setCcdSweptSphereRadius`), static body invariance eliminating teleportation defects, and real-time floor containment verification (`getFloorTunnelingCount()`) mathematically proven to eliminate floor tunneling and subterranean penetration under terminal velocities.
-- 🛡️ **Modern C++20 RAII & Memory Arena:** Strict ownership via `std::unique_ptr`, 5 core C++20 concepts (`RenderBackend`, `SpatialEntity`, `BoundingVolume`, `CollisionReceiver`, `LinearMemoryResource`), and a 64-byte cache-aligned linear `MemoryArena` with RAII `ArenaScope` marker rewinding.
+| Input | Action |
+| :--- | :--- |
+| **C** | Toggle continuous hillside cascade spawner |
+| **Spacebar** | Launch cannonball projectile (`35.0 m/s`) along camera view |
+| **1** – **4** | Load preset (`1`: Jenga Tower, `2`: Wrecking Ball, `3`: Compound Shapes, `4`: 500-Body Stress Test) |
+| **0** / **Enter** | Reset current simulation |
+| **F1** | Cycle Bullet debug drawer (`Wireframe` → `AABB` → `Contact Points` → `Off`) |
+| **R** | Reload GLSL shaders |
+| **Right Drag** / **Alt + Left Drag** | Pick and drag dynamic rigid bodies (`RaycastPicker`) |
+| **Left Drag** | Look around (camera yaw/pitch) |
+| **W / S** | Move camera up / down |
+| **A / D** | Strafe camera left / right |
+| **Up / Down Arrow** | Move camera forward / backward |
+| **Left / Right Arrow** | Rotate camera heading left / right |
+| **Esc / Q** | Quit |
 
----
-
-## 🎮 Interactive Action Controls
-
-| Input / Key | Action / Functionality | Subsystem |
-| :--- | :--- | :--- |
-| **C** | Toggle **Continuous Laminar Cascade Mode** — streams a steady flow of non-exploding objects down alternating twin chute ramps ($X = \pm 8.0\,\text{m}$) | `Simulation` / `Application` (L3) |
-| **Spacebar** | **Fire Cannonball Projectile** — launch $5\,\text{kg}$ dynamic sphere at $35.0\,\text{m/s}$ along camera forward vector with CCD and dynamic spark bursts | `ProjectileSpawner` (L3) |
-| **Number 1** | Load **Jenga Demolition Tower** Preset (34 dynamic blocks, stacking friction stability) | `ScenePresets` (L3) |
-| **Number 2** | Load **Wrecking Ball Pendulum** Preset (suspended rigid pendulum constraint & destructible pillars) | `ScenePresets` (L3) |
-| **Number 3** | Load **Compound Rolling Shapes** Preset (spheres, cylinders, crates rolling down dual ramps) | `ScenePresets` (L3) |
-| **Number 4** | Load **Hopper Stress-Test Benchmark** (500 dynamic rigid bodies in hopper arena) | `ScenePresets` (L3) |
-| **F1** | Cycle **Bullet Wireframe Debug Drawer** (`Wireframe` $\to$ `AABB` $\to$ `Contact Points` $\to$ `Off`) | `BulletDebugDrawer` (L2) |
-| **Right Click Drag** / **Alt+Left Drag** | **Spring Raycast Picking** — unproject 2D screen coordinate into 3D world ray and drag dynamic bodies via `btPoint2PointConstraint` | `RaycastPicker` (L3) |
-| **Left Click Drag** | **Smooth Camera Aim** — interactive yaw & pitch mouse-look navigation (pitch clamped to $[-1.55, 1.55]$ rad) | `Camera` (L3) |
-| **Dynamic Impacts** | **Dynamic Impact Particle Sparks** — kinetic spark particles emitted at high-impulse collision contact points | `ParticleSystem` (L3) |
-| **Number 0** / **Enter** | Reset current simulation and re-initialize rigid bodies in scene | `Application` (L3) |
-| **W / S** | Move camera vertically up / down (Y-axis) | `Camera` (L3) |
-| **A / D** | Strafe camera left / right (orthogonal camera right vector) | `Camera` (L3) |
-| **Up / Down Arrow** | Move camera forward / backward along view vector | `Camera` (L3) |
-| **Left / Right Arrow**| Rotate camera heading yaw left / right | `Camera` (L3) |
-| **Dear ImGui HUD** | Real-time telemetry, frametime profiler graph, gravity sliders, time-scale, light controls | `ImGuiOverlay` (L2) |
-| **Escape / Q** | Quit application | Platform Shell (L1) |
-
----
-
-## 🏗️ Architecture Summary
+## Architecture
 
 ```mermaid
 flowchart LR
-    subgraph Input["Input Routing"]
-        A[GLFW / Touch / Keys] --> B{Dear ImGui Filter}
+    subgraph Input["Input"]
+        A["GLFW / Touch / Keys"] --> B{"Dear ImGui Filter"}
     end
-    subgraph Physics["Physics & Particle Pipeline"]
-        B -->|World Input| C[Raycast Picker / Cannonballs]
-        C --> D[Bullet Simulation Step]
-        D --> E[Dynamic Impact Particle Sparks]
+    subgraph Physics["Physics & Particles"]
+        B -->|World Input| C["Raycast Picker / Cannonballs"]
+        C --> D["Bullet CPU & Optional OpenCL GPU Step"]
+        D --> E["Contact Sparks"]
     end
-    subgraph Spatial["Spatial & Scene Graph"]
-        D --> F[Scene Graph Transform Sync]
-        F --> G[Welzl Bounding Spheres]
-        G --> H[Gribb-Hartmann Frustum Culling]
+    subgraph Spatial["Scene Graph & Culling"]
+        D --> F["Transform Sync"]
+        F --> G["Welzl Bounding Spheres"]
+        G --> H["Gribb-Hartmann Frustum Culling"]
     end
-    subgraph Render["Multi-Backend Rendering Pipeline"]
-        H --> I[Directional Shadow Pass 2048x2048]
-        I --> J{Active Backend}
-        J -->|--gl3| K[OpenGL 3.3 Core Profile + 3x3 PCF]
-        J -->|--gl2| L[OpenGL ES 2.0 Fallback]
-        J -->|--vulkan| M[Vulkan 1.3 Explicit Pipelines & SPIR-V]
-        K --> N[Bullet Wireframe Debug Pass]
+    subgraph Render["Rendering"]
+        H --> I["Shadow Map Pass 2048x2048"]
+        I --> J{"Backend"}
+        J -->|--gl3| K["OpenGL 3.3 Core"]
+        J -->|--gl2| L["OpenGL ES 2.0"]
+        J -->|--vulkan| M["Vulkan 1.3 + ImGui_ImplVulkan"]
+        K --> N["Debug Drawer + Sparks + ImGui"]
         L --> N
-        M --> N
-        N --> O[Particle System Pass]
-        O --> P[Dear ImGui Telemetry Overlay]
-        P --> Q[Swapchain Presentation]
+        N --> O["Swapchain / Offscreen Output"]
+        M --> O
     end
 ```
 
-For complete architectural documentation, mathematical formulations, memory lifecycle models, and Mermaid diagrams, see:
-📖 **[Comprehensive Engineering Architecture Specification (doc/Architecture.md)](doc/Architecture.md)**
+See [doc/Architecture.md](doc/Architecture.md) for detailed subsystem diagrams and design notes, and [doc/Production_Playbook.md](doc/Production_Playbook.md) for release commands.
 
-For recruiter STAR accomplishment bullets tailored across 4 systems engineering disciplines, see:
-🎯 **[Tailored Resume STAR Bullets (doc/Resume_STAR_Bullets.md)](doc/Resume_STAR_Bullets.md)**
+## Building & Running
 
----
+`droidgfxsim` requires **CMake 3.28+** and a **C++20** compiler. Submodules (`dependencies/glm`, `dependencies/tinyobjloader`, `dependencies/glfw`, `dependencies/bullet`) are included in the repository, with CMake `FetchContent` fallback (including Dear ImGui v1.91.5 when `dependencies/imgui` is absent).
 
-## 💻 Cross-Platform Build Instructions
-
-`droidgfxsim` uses standard CMake 3.28+ with automated `FetchContent` dependency resolution for GLFW, GLM, Bullet Physics, and tinyobjloader.
-
-### 1. Desktop (Windows, Linux, macOS)
-
-```powershell
-# 1. Configure build
-cmake -S . -B build
-
-# 2. Compile Debug or Release
-cmake --build build --config Debug -j 6
-cmake --build build --config Release -j 6
-
-# 3. Run application with assets
-cd app/src/main/assets
-../../../build/bin/Debug/desktop_app.exe
-```
-
-CLI flags:
-- `--vulkan`: Force Vulkan 1.3 low-overhead compute & raster renderer (SPIR-V pipelines, two-tier staging memory)
-- `--gl3`: Force OpenGL 3.3 Core Profile renderer (default)
-- `--gl2`: Force OpenGL ES 2.0 fallback renderer
-- `--headless`: Run without creating a graphical window (used for CI smoke tests)
-
----
-
-### 2. WebAssembly / Emscripten (Web & Mobile Browser)
-
-The WebAssembly build compiles the C++20 engine to WASM and WebGL 2.0:
+Clone with submodules:
 
 ```bash
-# Prerequisites: Install and activate emsdk (Emscripten 3.1+)
-source /path/to/emsdk/emsdk_env.sh
+git clone --recursive https://github.com/chrisliebert/droidgfxsim.git
+# or on an existing checkout:
+git submodule update --init --recursive
+```
 
-# Build WebAssembly artifacts
+> [!NOTE]
+> **Bullet3 OpenCL Submodule Compatibility:** CMake probes `Bullet3OpenCL/RigidBody/b3GpuNarrowPhase.h` and enables `DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL=1` when the local Bullet3 OpenCL patches (`writeBodyStateToGpu`, `bool readbackAllBodiesToCpu`) are present. Clean checkouts against upstream `bulletphysics/bullet3@3.25` (or configuring with `-DDROIDGFXSIM_USE_PATCHED_BULLET3=OFF`) build cleanly, run single-body GPU primitives plus CPU multi-body fallback in `unit_tests`, and skip `bullet_opencl_gpu_test` via CTest exit code `77`. You can also point `-DDROIDGFXSIM_BULLET_SOURCE_DIR=<path>` to a custom Bullet tree.
+
+### Desktop (Windows, Linux, macOS)
+
+For single-config generators (`Ninja`, `Unix Makefiles`, `MinGW Makefiles`), use separate build directories for Debug and Release builds. On Linux desktop builds, `GLFW_BUILD_WAYLAND` defaults to `OFF` so standard X11/Xvfb development headers suffice (pass `-DGLFW_BUILD_WAYLAND=ON` if building for Wayland).
+
+```powershell
+# Configure and build (multi-config example on Windows/macOS; add -DCMAKE_BUILD_TYPE=Release on Linux/MinGW)
+cmake -S . -B build
+cmake --build build --config Debug -j 6
+cmake --build build --config Release -j 6
+```
+
+`AssetManager` automatically checks both the working directory and `app/src/main/assets/`, or you can run directly from the assets directory:
+
+```powershell
+cd app/src/main/assets
+../../../../build/bin/Release/desktop_app.exe
+```
+
+Desktop CLI flags:
+- `--vulkan` — Use Vulkan 1.3 (falls back to OpenGL if unavailable)
+- `--gl3` — Use OpenGL 3.3 Core (default)
+- `--gl2` — Force OpenGL ES 2.0 fallback
+- `--gpu-physics` — Enable Bullet3 OpenCL GPU physics at startup (falls back to CPU when unsupported or for 64+ objects)
+- `--headless` — Hidden-window / offscreen smoke run
+
+### WebAssembly (Emscripten)
+
+```bash
+source /path/to/emsdk/emsdk_env.sh
 chmod +x web/build_wasm.sh
 ./web/build_wasm.sh
 ```
-Build outputs are packaged into `build-web/` with `shell.html`, preloaded assets, and `droidgfxsim.wasm`. Automatically published to GitHub Pages via `.github/workflows/deploy_pages.yml`.
 
----
+Outputs are staged to `dist/` (`index.html`, `droidgfxsim.js`, `droidgfxsim.wasm`, `droidgfxsim.data`) and published via [.github/workflows/deploy_pages.yml](.github/workflows/deploy_pages.yml).
 
-### 3. Android NDK (Mobile)
+### Android (NDK + Gradle)
 
-The Android target uses Gradle and CMake with native JNI and `GLSurfaceView`:
+Requires Android SDK (API 34), Android NDK (`26.1.10909125`), CMake `3.22.1+`, and JDK 17:
 
-```powershell
-# Build debug APK
+```bash
 ./gradlew assembleDebug
-
-# Install on connected device or emulator
 ./gradlew installDebug
 ```
 
----
-
-### 4. Apple iOS (iPhone & iPad)
-
-Generate and build the native Xcode project using the custom iOS CMake toolchain:
+### Apple iOS
 
 ```bash
-# Configure iOS project for arm64 simulator / device
 cmake -B build-ios -G Xcode \
     -DCMAKE_SYSTEM_NAME=iOS \
     -DCMAKE_TOOLCHAIN_FILE=cmake/ios.toolchain.cmake \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
-
-# Build iOS archive or simulator target
 cmake --build build-ios --config Release -- -sdk iphonesimulator
 ```
 
----
+## Testing
 
-## 🧪 Automated Testing & Validation
-
-### CTest Automated Regression Suite (10/10 Passing)
-Run all 10 unit test suites covering math, camera, frustum, scene graph, asset manager, Wavefront OBJ parsing, Bullet simulation, raycast picking, shadow mapping, and shader hot-reloading:
+CTest runs two test targets: `unit_tests` (13 suites covering math, camera, frustum, scene graph, `AssetManager`, Wavefront loading, Bullet physics/GPU fallback, raycast picking, shadow maps, shader hot-reloading, particle system, GL2/GL3 renderers, and Vulkan initialization) and `bullet_opencl_gpu_test` (returns exit code `77` / `Skipped` when no OpenCL GPU or patched Bullet3 runtime is active).
 
 ```powershell
 ctest --test-dir build -C Debug --output-on-failure
+ctest --test-dir build -C Release --output-on-failure
 ```
 
-Direct executable run from assets directory:
-```powershell
-cd app/src/main/assets
-../../../build/tests/Debug/unit_tests.exe
-```
-
-Expected output:
-```text
-========================================
-  droidgfxsim Modernized Unit Test Suite
-========================================
---- Running: Math & Welzl Bounding Sphere ---     [PASS]
---- Running: Camera Orientation & Clamping ---    [PASS]
---- Running: Frustum Culling & Planes ---         [PASS]
---- Running: Scene Graph Hierarchy & Lifecycle -- [PASS]
---- Running: Asset Manager & Path Resolution ---  [PASS]
---- Running: Wavefront Parser & Material ---      [PASS]
---- Running: Bullet Physics Simulation ---        [PASS]
---- Running: Raycast Picker & Constraints ---     [PASS]
---- Running: Shadow Map Matrices & PCF ---        [PASS]
---- Running: Shader Manager & Hot-Reload ---      [PASS]
-========================================
-  Summary: 10 passed, 0 failed (100%)
-========================================
-```
-
-### 🤖 Agentic Interactive Visual Testing Framework (`/interactive-testing`)
-
-The engine integrates a dedicated autonomous interactive visual testing framework (`.agents/skills/interactive-testing/`) that programmatically launches the desktop simulation, executes complex dynamic action trajectories via Win32 hardware scancode injection, captures high-resolution frames over extended durations ($\ge 35\text{s}$), and performs computer vision and statistical analysis for visual defects.
-
-#### Dynamic Action Trajectory
-The automated test runner (`interactive_visual_test.py`) navigates through a structured kinetic stress routine:
-1. **Multi-Tier Cascade & Kinetic Scattering:** Evaluates the 16-sphere dynamic cascade staggered up to $60\,\text{m}$ with boosted restitution ($\epsilon = 0.82$, $67.2\%$ kinetic conservation), verifying sustained non-equilibrium scattering across ramps and domino pillars.
-2. **Continuous Aerial Cascade Streaming:** Automated toggling of Continuous Aerial Cascade Mode (`VK_C`) and rapid Spacebar projectile bombardment (`VK_SPACE`) at $35\,\text{m/s}$ with Continuous Collision Detection (CCD), verifying zero-tunneling impacts and high-impulse spark bursts.
-3. **Orbital Camera Navigation:** Metered forward thrust (`VK_UP`), vertical ascents (`VK_W`), and yaw sweeps (`VK_RIGHT`, `VK_LEFT`) navigating through the 3D scene arena.
-4. **Preset Swapping:** Autonomous switching across Scene Presets (`VK_1` through `VK_4`) validating hot scene reconstruction and zero-leak memory stability.
-5. **Wireframe Telemetry Inspection:** Toggling Bullet Physics debug visualization (`VK_F1`) to inspect contact manifolds, collision hulls, and bounding boxes.
-
-#### Automated Computer Vision Defect Analysis
-Captured frames are evaluated by `analyze_captures.py` across mathematical and visual criteria:
-- **Blank / Black / White Screen Detection:** Flags black screen lockups ($\max(I) < 0.05$) or blown-out white screens ($\min(I) > 0.95$).
-- **Sustained Dynamic Motion Entropy ($H \ge 0.9\,\text{bits}$):** Evaluates Shannon spatial luminance entropy $H(t) = -\sum p_i \log_2(p_i + \epsilon_0) \ge 0.9\,\text{bits}$ (nominal range $4.5$–$7.2\,\text{bits}$) and temporal differential motion energy $E_m(t) \ge 0.02$, proving active macroscopic kinetic non-equilibrium across all 35 seconds without simulation stagnation ($E_{\text{freeze}} < 0.001$).
-- **Moiré & Banding Dispersion:** Dispersive row gradient analysis $\sigma(\Delta_{\text{row}}) \le 0.12$ verifying texture filtering and depth buffer precision without z-fighting artifacts.
-- **Automated Artifacts:** Generates comprehensive `visual_test_report.json`, `defect_analysis.json`, and formatted Markdown report `test_report.md`.
+To run the manual CPU/GPU physics timing benchmark (`<body_count> <steps>`):
 
 ```powershell
-# Run 35s automated interactive visual testing session
+cmake --build build --config Release --target physics_performance_benchmark
+.\build\tests\Release\physics_performance_benchmark.exe 500 60
+```
+
+For extended desktop visual checks (35s windowed runs with frame capture and defect analysis), see `.agents/skills/interactive-testing/`:
+
+```powershell
 python .agents/skills/interactive-testing/scripts/interactive_visual_test.py --duration 35.0
-
-# Analyze frame captures for defects
-python .agents/skills/interactive-testing/scripts/analyze_captures.py --dir test_captures/
+python .agents/skills/interactive-testing/scripts/interactive_visual_test.py --duration 35.0 --vulkan --gpu-physics
 ```
 
----
+CI configuration lives in [.github/workflows/ci.yml](.github/workflows/ci.yml) (Windows MSVC, Linux GCC 13 / Clang 16 / Clang 16 ASan+UBSan + upstream Bullet 3.25 compat, macOS Apple Clang, and Android NDK Gradle).
 
-## 🤝 Multi-Lane Concurrent Workstream Model
+## License
 
-`droidgfxsim` engineering follows the strict concurrent workstream model defined in [AGENTS.md](AGENTS.md) and tracked on [BACKLOG.md](BACKLOG.md):
-
-| Lane | Domain | Scope | Owner |
-| :--- | :--- | :--- | :--- |
-| **L1** | **Build & Config** | CMake, dependencies, CI matrix, WebAssembly, iOS | `agent-L1-1` |
-| **L2** | **Rendering Backend** | OpenGL 3/2, ImGui HUD, Bullet debug drawer, shaders, shadow map | `agent-L2-1` |
-| **L3** | **Scene & Physics** | Raycast picking, projectile spawner, presets, C++20 concepts/arena | `agent-L3-1` |
-| **L4** | **Tests & Validation** | CTest regression suites, interactive testing framework | `agent-L4-1` |
-| **L5** | **Documentation & Process** | README portfolio overhaul, Architecture specification, STAR bullets | `agent-L5-1` |
-
-Fixed merge order: **L1 → L2 → L3 → L4 → L5**.
-
----
-
-## 📄 License
-
-- Source code authored by Chris Liebert is licensed under the MIT License ([LICENSE](LICENSE)).
-- Android Open Source Project derived code uses the Apache License, Version 2.0 ([LICENSE-2.0](LICENSE-2.0)).
-- Vendored submodules (`GLAD`, `GLM`, `stb_image`, `rapidxml`, `tinyobjloader`, `Bullet`, `Dear ImGui`) retain their respective permissive licenses.
+- Source code authored by Chris Liebert (`Copyright (C) 2017-2026`) is licensed under the MIT License ([LICENSE](LICENSE)).
+- Android GLES3 compatibility files (`gl3stub_wrapper.c`, `gl3stub.c.inc`, `gl3stub.h`, derived from AOSP `gles3jni`) are licensed under the Apache License, Version 2.0 ([LICENSE-2.0](LICENSE-2.0)).
+- Third-party dependencies (`stb_image.h`, `rapidxml.hpp`, GLAD, GLM, tinyobjloader, GLFW, Bullet Physics, Dear ImGui) retain their respective permissive licenses.

@@ -3,6 +3,7 @@
 #include "graphics/imgui_overlay.h"
 #include "common/log.h"
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 
 #if !defined(__ANDROID__)
@@ -299,8 +300,8 @@ void ImGuiOverlay::renderHUD(const TelemetryData& data) {
 
     // HUD window configuration: sleek compact 2x-DPI translucent overlay anchored top-left
     ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(500.0f, 0.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(495.0f, 0.0f), ImVec2(550.0f, 760.0f));
+    ImGui::SetNextWindowSize(ImVec2(575.0f, 0.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(565.0f, 0.0f), ImVec2(620.0f, 760.0f));
     ImGui::SetNextWindowBgAlpha(0.36f);
 
     if (ImGui::Begin("droidgfxsim Telemetry & Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -309,6 +310,30 @@ void ImGuiOverlay::renderHUD(const TelemetryData& data) {
         // Section 1: Telemetry Dashboard
         if (ImGui::CollapsingHeader("Telemetry & Profiling", ImGuiTreeNodeFlags_DefaultOpen)) {
             ImGui::TextColored(ImVec4(0.2f, 0.9f, 0.4f, 1.0f), "FPS: %d (%.2f ms)", telemetry.fps, telemetry.frame_time_ms);
+            if (ImGui::Checkbox("VSync (Cap FPS)", &controls.vsync_enabled)) {
+                controls.vsync_changed = true;
+            }
+
+            ImGui::TextUnformatted("Graphics Backend");
+            if (ImGui::RadioButton("OpenGL", !controls.vulkan_backend_active)) {
+                if (controls.vulkan_backend_active) {
+                    controls.requested_vulkan_backend = false;
+                    controls.backend_switch_requested = true;
+                }
+            }
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!controls.vulkan_supported);
+            if (ImGui::RadioButton("Vulkan", controls.vulkan_backend_active)) {
+                if (controls.vulkan_supported && !controls.vulkan_backend_active) {
+                    controls.requested_vulkan_backend = true;
+                    controls.backend_switch_requested = true;
+                }
+            }
+            ImGui::EndDisabled();
+            if (!controls.vulkan_supported) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("(unavailable)");
+            }
 
             char overlay[64];
             std::snprintf(overlay, sizeof(overlay), "avg %.1fms (%.1f - %.1f)", avg_frame_time, min_frame_time, max_frame_time);

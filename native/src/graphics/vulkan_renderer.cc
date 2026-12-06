@@ -9,6 +9,7 @@
 #include <iostream>
 #include <vector>
 #include <cstring>
+#include <cstdint>
 #include <set>
 #include <algorithm>
 #include <limits>
@@ -314,6 +315,7 @@ VulkanRenderer::VulkanRenderer()
     , isHeadless(true)
     , initialized(false)
     , framebufferResized(false)
+    , vsync_enabled(false)
     , graphicsQueueFamilyIndex(0)
     , presentQueueFamilyIndex(0)
     , swapChainExtent{1200, 800}
@@ -337,6 +339,8 @@ VulkanRenderer::VulkanRenderer()
     , uniformBufferMapped(nullptr)
     , defaultTexture{}
     , overlay_(nullptr)
+    , hasFrustum(false)
+    , renderStats{}
 {
 }
 
@@ -883,6 +887,15 @@ void VulkanRenderer::onResize(int width, int height) {
     framebufferResized = true;
 }
 
+void VulkanRenderer::setVSync(bool enabled) {
+    if (vsync_enabled != enabled) {
+        vsync_enabled = enabled;
+        if (!isHeadless && initialized) {
+            framebufferResized = true;
+        }
+    }
+}
+
 void VulkanRenderer::clearMeshCache() {
 #if defined(DROIDGFXSIM_HAS_VULKAN)
     if (device != VK_NULL_HANDLE) {
@@ -923,6 +936,9 @@ void VulkanRenderer::ensureMeshBuffers(scenegraph::GeometryNode* geomNode) {
                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                  mb.vertexBuffer,
                  mb.vertexBufferMemory);
+    if (mb.vertexBuffer == VK_NULL_HANDLE) {
+        return;
+    }
 
     uploadBufferData(mb.vertexBufferMemory, geomNode->vertex_data.data(), vertexBufferSize);
 
@@ -935,6 +951,13 @@ void VulkanRenderer::ensureMeshBuffers(scenegraph::GeometryNode* geomNode) {
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                      mb.indexBuffer,
                      mb.indexBufferMemory);
+        if (mb.indexBuffer == VK_NULL_HANDLE) {
+            vkDestroyBuffer(device, mb.vertexBuffer, nullptr);
+            if (mb.vertexBufferMemory != VK_NULL_HANDLE) {
+                vkFreeMemory(device, mb.vertexBufferMemory, nullptr);
+            }
+            return;
+        }
 
         uploadBufferData(mb.indexBufferMemory, geomNode->index_data.data(), indexBufferSize);
     }
@@ -1256,7 +1279,21 @@ bool VulkanRenderer::createSwapChain() {
 
     createInfo.preTransform = capabilities.currentTransform;
     createInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    createInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    VkPresentModeKHR selectedPresentMode = VK_PRESENT_MODE_FIFO_KHR;
+    if (!vsync_enabled) {
+        uint32_t presentModeCount = 0;
+        vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, nullptr);
+        if (presentModeCount > 0) {
+            std::vector<VkPresentModeKHR> presentModes(presentModeCount);
+            vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, presentModes.data());
+            if (std::find(presentModes.begin(), presentModes.end(), VK_PRESENT_MODE_IMMEDIATE_KHR) != presentModes.end()) {
+                selectedPresentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+            } else if (std::find(presentModes.begin(), presentModes.end(), VK_PRESENT_MODE_MAILBOX_KHR) != presentModes.end()) {
+                selectedPresentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+            }
+        }
+    }
+    createInfo.presentMode = selectedPresentMode;
     createInfo.clipped = VK_TRUE;
 
     VkResult res = vkCreateSwapchainKHR(device, &createInfo, nullptr, &swapChain);
@@ -2030,7 +2067,28 @@ void VulkanRenderer::cleanup() {
     overlay_ = nullptr;
     framebufferResized = false;
     initialized = false;
+    hasFrustum = false;
+    renderStats = {};
 #endif
+}
+
+IRenderer::RenderStats VulkanRenderer::getRenderStats() const {
+    return renderStats;
+}
+
+bool VulkanRenderer::isSphereVisible(const scenegraph::GeometryNode* geomNode, const glm::mat4& model) const {
+    if (!hasFrustum || !geomNode || geomNode->radius <= 0.0f) {
+        return true;
+    }
+    const glm::vec3 worldCenter = glm::vec3(model * glm::vec4(
+        geomNode->center[0],
+        geomNode->center[1],
+        geomNode->center[2],
+        1.0f));
+    const float maxAxis = std::max(
+        glm::length(glm::vec3(model[0])),
+        std::max(glm::length(glm::vec3(model[1])), glm::length(glm::vec3(model[2]))));
+    return frustum.isSphereInside(worldCenter, geomNode->radius * maxAxis);
 }
 
 void VulkanRenderer::recordNodeDraw(VkCommandBuffer cmd, scenegraph::Node* node, const void* parentMatrix, VkDescriptorSet currentDescriptorSet, VkDescriptorSet& boundDescriptorSet) {
@@ -2057,27 +2115,33 @@ void VulkanRenderer::recordNodeDraw(VkCommandBuffer cmd, scenegraph::Node* node,
         auto* gn = static_cast<scenegraph::GeometryNode*>(node);
         if (gn && !gn->vertex_data.empty()) {
             ensureMeshBuffers(gn);
-            auto it = meshBuffers.find(gn);
-            if (it != meshBuffers.end() && it->second.vertexBuffer != VK_NULL_HANDLE) {
-                if (activeDesc != VK_NULL_HANDLE && activeDesc != boundDescriptorSet) {
-                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
-                                            0, 1, &activeDesc, 0, nullptr);
-                    boundDescriptorSet = activeDesc;
-                }
+            if (!isSphereVisible(gn, currentModel)) {
+                ++renderStats.culled_nodes;
+            } else {
+                auto it = meshBuffers.find(gn);
+                if (it != meshBuffers.end() && it->second.vertexBuffer != VK_NULL_HANDLE) {
+                    if (activeDesc != VK_NULL_HANDLE && activeDesc != boundDescriptorSet) {
+                        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+                                                0, 1, &activeDesc, 0, nullptr);
+                        boundDescriptorSet = activeDesc;
+                    }
 
-                PushConstantBlock pc{};
-                pc.model = currentModel;
-                vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PushConstantBlock), &pc);
+                    PushConstantBlock pc{};
+                    pc.model = currentModel;
+                    vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PushConstantBlock), &pc);
 
-                VkBuffer vertexBuffers[] = { it->second.vertexBuffer };
-                VkDeviceSize offsets[] = { 0 };
-                vkCmdBindVertexBuffers(cmd, 0, 1, vertexBuffers, offsets);
+                    VkBuffer vertexBuffers[] = { it->second.vertexBuffer };
+                    VkDeviceSize offsets[] = { 0 };
+                    vkCmdBindVertexBuffers(cmd, 0, 1, vertexBuffers, offsets);
 
-                if (it->second.indexBuffer != VK_NULL_HANDLE && it->second.indexCount > 0) {
-                    vkCmdBindIndexBuffer(cmd, it->second.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
-                    vkCmdDrawIndexed(cmd, it->second.indexCount, 1, 0, 0, 0);
-                } else {
-                    vkCmdDraw(cmd, it->second.vertexCount, 1, 0, 0);
+                    if (it->second.indexBuffer != VK_NULL_HANDLE && it->second.indexCount > 0) {
+                        vkCmdBindIndexBuffer(cmd, it->second.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                        vkCmdDrawIndexed(cmd, it->second.indexCount, 1, 0, 0, 0);
+                    } else {
+                        vkCmdDraw(cmd, it->second.vertexCount, 1, 0, 0);
+                    }
+                    ++renderStats.rendered_nodes;
+                    ++renderStats.draw_calls;
                 }
             }
         }
@@ -2093,6 +2157,11 @@ void VulkanRenderer::recordNodeDraw(VkCommandBuffer cmd, scenegraph::Node* node,
 
 void VulkanRenderer::recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageIndex, scenegraph::Node* rootNode, Camera* camera) {
 #if defined(DROIDGFXSIM_HAS_VULKAN)
+    renderStats = {};
+    hasFrustum = (camera != nullptr);
+    if (camera != nullptr) {
+        frustum.update(camera->projection_matrix * camera->modelview_matrix);
+    }
     if (uniformBufferMapped != nullptr) {
         FrameUBO ubo{};
         const glm::mat4 glToVkClip(
@@ -2178,6 +2247,7 @@ void VulkanRenderer::recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageInde
 
 void VulkanRenderer::render(scenegraph::Node* node, Camera* camera) {
 #if defined(DROIDGFXSIM_HAS_VULKAN)
+    renderStats = {};
     if (!initialized || device == VK_NULL_HANDLE) {
         return;
     }

@@ -78,6 +78,9 @@ if(NOT ANDROID AND NOT EMSCRIPTEN AND NOT IOS)
     set(GLFW_BUILD_TESTS OFF CACHE BOOL "Disable GLFW tests" FORCE)
     set(GLFW_BUILD_DOCS OFF CACHE BOOL "Disable GLFW docs" FORCE)
     set(GLFW_INSTALL OFF CACHE BOOL "Disable GLFW install" FORCE)
+    if(NOT DEFINED GLFW_BUILD_WAYLAND)
+        set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "Disable GLFW Wayland backend")
+    endif()
 
     if(EXISTS "${PROJECT_ROOT}/dependencies/glfw/CMakeLists.txt")
         message(STATUS "Using GLFW submodule from dependencies/glfw")
@@ -92,8 +95,17 @@ if(NOT ANDROID AND NOT EMSCRIPTEN AND NOT IOS)
     endif()
 endif()
 
-# Dependency: Bullet Physics (submodule or FetchContent)
-set(BUILD_BULLET3 OFF CACHE BOOL "Disable Bullet3 target" FORCE)
+# Dependency: Bullet Physics (override dir, submodule, or FetchContent)
+option(DROIDGFXSIM_USE_PATCHED_BULLET3 "Use patched Bullet3 OpenCL extensions when present in Bullet headers" ON)
+set(DROIDGFXSIM_BULLET_SOURCE_DIR "" CACHE PATH "Optional override directory for Bullet3 source tree")
+
+if(ANDROID)
+    set(BUILD_BULLET3 ON CACHE BOOL "Enable Bullet3 OpenCL support on Android" FORCE)
+elseif(NOT EMSCRIPTEN AND NOT IOS)
+    set(BUILD_BULLET3 ON CACHE BOOL "Enable Bullet3 OpenCL support on desktop" FORCE)
+else()
+    set(BUILD_BULLET3 OFF CACHE BOOL "Disable Bullet3 target" FORCE)
+endif()
 set(BUILD_UNIT_TESTS OFF CACHE BOOL "Disable Bullet unit tests" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static Bullet libs" FORCE)
 set(BUILD_CPU_DEMOS OFF CACHE BOOL "Disable Bullet demos" FORCE)
@@ -106,11 +118,26 @@ if(MSVC)
     set(USE_MSVC_RUNTIME_LIBRARY_DLL ON CACHE BOOL "" FORCE)
 endif()
 
-if(EXISTS "${PROJECT_ROOT}/dependencies/bullet/CMakeLists.txt")
+set(_droidgfxsim_bullet_override_dir "")
+if(NOT "${DROIDGFXSIM_BULLET_SOURCE_DIR}" STREQUAL "")
+    get_filename_component(_droidgfxsim_bullet_override_dir "${DROIDGFXSIM_BULLET_SOURCE_DIR}" ABSOLUTE BASE_DIR "${PROJECT_ROOT}")
+endif()
+
+if(_droidgfxsim_bullet_override_dir AND EXISTS "${_droidgfxsim_bullet_override_dir}/CMakeLists.txt")
+    message(STATUS "Using Bullet3 source override from ${_droidgfxsim_bullet_override_dir}")
+    add_subdirectory("${_droidgfxsim_bullet_override_dir}" "${CMAKE_BINARY_DIR}/dependencies/bullet")
+    set(BULLET_INCLUDE_DIRS "${_droidgfxsim_bullet_override_dir}/src")
+elseif(EXISTS "${PROJECT_ROOT}/dependencies/bullet/CMakeLists.txt")
+    if(NOT "${DROIDGFXSIM_BULLET_SOURCE_DIR}" STREQUAL "")
+        message(WARNING "DROIDGFXSIM_BULLET_SOURCE_DIR ('${DROIDGFXSIM_BULLET_SOURCE_DIR}') does not contain CMakeLists.txt; falling back to dependencies/bullet")
+    endif()
     message(STATUS "Using Bullet submodule from dependencies/bullet")
     add_subdirectory("${PROJECT_ROOT}/dependencies/bullet" "${CMAKE_BINARY_DIR}/dependencies/bullet")
     set(BULLET_INCLUDE_DIRS "${PROJECT_ROOT}/dependencies/bullet/src")
 else()
+    if(NOT "${DROIDGFXSIM_BULLET_SOURCE_DIR}" STREQUAL "")
+        message(WARNING "DROIDGFXSIM_BULLET_SOURCE_DIR ('${DROIDGFXSIM_BULLET_SOURCE_DIR}') does not contain CMakeLists.txt; falling back to FetchContent")
+    endif()
     FetchContent_Declare(
         bullet3
         GIT_REPOSITORY https://github.com/bulletphysics/bullet3.git
@@ -118,6 +145,71 @@ else()
     )
     FetchContent_MakeAvailable(bullet3)
     set(BULLET_INCLUDE_DIRS "${bullet3_SOURCE_DIR}/src")
+endif()
+
+function(droidgfxsim_detect_patched_bullet3_opencl out_var)
+    set(${out_var} FALSE PARENT_SCOPE)
+
+    if(NOT TARGET Bullet3OpenCL_clew)
+        message(STATUS "Bullet3 OpenCL: Bullet3OpenCL_clew target unavailable; upstream Bullet 3.25 compatibility mode active (DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL=OFF)")
+        return()
+    endif()
+
+    if(NOT DROIDGFXSIM_USE_PATCHED_BULLET3)
+        message(STATUS "Bullet3 OpenCL: DROIDGFXSIM_USE_PATCHED_BULLET3=OFF; upstream Bullet 3.25 compatibility mode active (DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL=OFF)")
+        return()
+    endif()
+
+    set(_b3_narrowphase_header "")
+    foreach(_b3_inc IN LISTS BULLET_INCLUDE_DIRS)
+        if(EXISTS "${_b3_inc}/Bullet3OpenCL/RigidBody/b3GpuNarrowPhase.h")
+            set(_b3_narrowphase_header "${_b3_inc}/Bullet3OpenCL/RigidBody/b3GpuNarrowPhase.h")
+            break()
+        endif()
+    endforeach()
+
+    if(NOT _b3_narrowphase_header)
+        message(STATUS "Bullet3 OpenCL: b3GpuNarrowPhase.h not found in BULLET_INCLUDE_DIRS; upstream Bullet 3.25 compatibility mode active (DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL=OFF)")
+        return()
+    endif()
+
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_b3_narrowphase_header}")
+    file(READ "${_b3_narrowphase_header}" _b3_header_contents)
+    string(REGEX MATCH "writeBodyStateToGpu" _b3_has_write_body_state "${_b3_header_contents}")
+    string(REGEX MATCH "bool[ \t\r\n]+readbackAllBodiesToCpu" _b3_has_bool_readback "${_b3_header_contents}")
+
+    if(_b3_has_write_body_state AND _b3_has_bool_readback)
+        set(${out_var} TRUE PARENT_SCOPE)
+        message(STATUS "Bullet3 OpenCL: patched Bullet3 OpenCL extensions active (DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL=1; ${_b3_narrowphase_header})")
+    else()
+        message(STATUS "Bullet3 OpenCL: patched Bullet3 OpenCL extensions not detected in ${_b3_narrowphase_header}; upstream Bullet 3.25 compatibility mode active (DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL=OFF)")
+    endif()
+endfunction()
+
+droidgfxsim_detect_patched_bullet3_opencl(DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL)
+
+if(MSVC)
+    foreach(BULLET_TARGET Bullet2FileLoader Bullet3Common Bullet3Collision Bullet3Dynamics
+                         Bullet3Geometry Bullet3OpenCL_clew BulletCollision BulletDynamics
+                         BulletInverseDynamics BulletSoftBody LinearMath)
+        if(TARGET ${BULLET_TARGET})
+            target_compile_options(${BULLET_TARGET} PRIVATE
+                /W3
+                /wd4018
+                /wd4100
+                /wd4201
+                /wd4244
+                /wd4267
+                /wd4389
+                /wd4456
+                /wd4457
+                /wd4459
+                /wd4701
+                /wd4702
+                /wd4756
+            )
+        endif()
+    endforeach()
 endif()
 
 # Dependency: Dear ImGui (Docking / C++20)
@@ -130,11 +222,8 @@ else()
         GIT_REPOSITORY https://github.com/ocornut/imgui.git
         GIT_TAG v1.91.5
     )
-    FetchContent_GetProperties(imgui)
-    if(NOT imgui_POPULATED)
-        FetchContent_Populate(imgui)
-        set(IMGUI_DIR "${imgui_SOURCE_DIR}")
-    endif()
+    FetchContent_MakeAvailable(imgui)
+    set(IMGUI_DIR "${imgui_SOURCE_DIR}")
 endif()
 
 if(NOT ANDROID AND NOT EMSCRIPTEN AND NOT IOS AND IMGUI_DIR)
@@ -208,7 +297,7 @@ endif()
 if(EXISTS "${PROJECT_ROOT}/native/src/graphics/shadow_map.cc")
     list(APPEND CORE_SOURCES "${PROJECT_ROOT}/native/src/graphics/shadow_map.cc")
 endif()
-if(EXISTS "${PROJECT_ROOT}/native/src/graphics/vulkan_renderer.cc")
+if(Vulkan_FOUND AND EXISTS "${PROJECT_ROOT}/native/src/graphics/vulkan_renderer.cc")
     list(APPEND CORE_SOURCES "${PROJECT_ROOT}/native/src/graphics/vulkan_renderer.cc")
 endif()
 if(EXISTS "${PROJECT_ROOT}/native/src/graphics/particle_system.cc")
@@ -230,6 +319,10 @@ if(EXISTS "${PROJECT_ROOT}/native/src/physics/terrain.cc")
 endif()
 
 add_library(droidgfxsim_core STATIC ${CORE_SOURCES})
+
+if(MSVC)
+    target_compile_options(droidgfxsim_core PRIVATE /wd4100 /wd4201)
+endif()
 
 target_include_directories(droidgfxsim_core PUBLIC
     "${PROJECT_ROOT}/native/include"
@@ -269,6 +362,24 @@ if(NOT ANDROID)
         BulletCollision
         LinearMath
     )
+    if(TARGET Bullet3OpenCL_clew)
+        target_compile_definitions(droidgfxsim_core PRIVATE
+            B3_USE_CLEW=1
+            DROIDGFXSIM_HAS_BULLET3_OPENCL=1
+        )
+        if(DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL)
+            target_compile_definitions(droidgfxsim_core PUBLIC
+                DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL=1
+            )
+        endif()
+        target_link_libraries(droidgfxsim_core PUBLIC
+            Bullet3OpenCL_clew
+            Bullet3Collision
+            Bullet3Common
+            Bullet3Dynamics
+            Bullet3Geometry
+        )
+    endif()
     if(TARGET imgui)
         target_link_libraries(droidgfxsim_core PUBLIC imgui)
     endif()
@@ -291,6 +402,25 @@ else()
         BulletCollision
         LinearMath
     )
+    if(TARGET Bullet3OpenCL_clew)
+        target_compile_definitions(droidgfxsim_core PRIVATE
+            B3_USE_CLEW=1
+            DROIDGFXSIM_HAS_BULLET3_OPENCL=1
+        )
+        if(DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL)
+            target_compile_definitions(droidgfxsim_core PUBLIC
+                DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL=1
+            )
+        endif()
+        target_link_libraries(droidgfxsim_core PRIVATE
+            Bullet3OpenCL_clew
+            Bullet3Collision
+            Bullet3Common
+            Bullet3Dynamics
+            Bullet3Geometry
+            ${CMAKE_DL_LIBS}
+        )
+    endif()
 endif()
 
 # Desktop executable

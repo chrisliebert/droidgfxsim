@@ -6,9 +6,15 @@ Quantitative STAR (Situation, Task, Action, Result) accomplishments extracted fr
 
 ## Profile 1: 3D Graphics & Rendering Engine Developer
 
-**Focus Areas:** OpenGL 3.3 Core / ES 3.0 / WebGL 2.0, Real-Time Shadow Mapping, PCF Filtering, Frustum Culling, Shader Architecture, GL State Management.
+**Focus Areas:** Vulkan 1.3 (SPIR-V, Swapchain, Descriptors), OpenGL 3.3 Core / ES 3.0 / WebGL 2.0, Real-Time Shadow Mapping, PCF Filtering, Frustum Culling, Shader Architecture, GL State Management.
 
 ### STAR Bullets
+
+- **Explicit Vulkan 1.3 Rendering Backend (`--vulkan`)**
+  - **Situation:** The engine's desktop rendering layer was tied exclusively to OpenGL, leaving no modern explicit graphics backend to validate low-overhead command submission, descriptor management, and Vulkan/ImGui interoperability.
+  - **Task:** Architect and implement a full `VulkanRenderer` fulfilling the `IRenderer` contract with parity across scene graph traversal, textured meshes, depth testing, and headless CI testing.
+  - **Action:** Implemented `VulkanRenderer` targeting `VK_API_VERSION_1_3` (with `1.0` loader fallback), physical device scoring, explicit `VkSwapchainKHR` and headless offscreen image targets, `findDepthFormat()` depth buffers, precompiled SPIR-V vertex/fragment pipelines with `glm::mat4` push constants and `FrameUBO` + combined image sampler descriptor sets, host-visible staging to device-local `VkImage` uploads, and `ImGui_ImplVulkan` overlay rendering.
+  - **Result:** Enabled runtime `--vulkan` rendering alongside OpenGL 3.3 Core and ES 2.0, verified by headless initialization and offscreen textured triangle render tests in `test_vulkan.cc`.
 
 - **Real-Time Directional Shadow Mapping & $3\times3$ PCF Filtering**
   - **Situation:** The rendering backend lacked depth shadowing, resulting in flat, ungrounded 3D geometry and visual floating artifacts across dynamic rigid bodies.
@@ -20,21 +26,27 @@ Quantitative STAR (Situation, Task, Action, Result) accomplishments extracted fr
   - **Situation:** Iterating on lighting and material shaders required full application recompilation and scene reinitialization, creating significant development friction.
   - **Task:** Design a runtime file-based shader subsystem capable of hot-reloading vertex and fragment shaders dynamically without crashing on syntax errors.
   - **Action:** Implemented `ShaderManager` with asset-based file staging, automated GLSL version header injection (`#version 330 core` vs `#version 300 es`), and an isolated staging compilation pass that inspects `GL_COMPILE_STATUS` and `GL_LINK_STATUS` infologs before executing an atomic program handle swap.
-  - **Result:** Reduced graphics iteration turnaround from 15 seconds to sub-second runtime hot-swaps (`R` key) while maintaining a 100% crash-free guarantee against invalid shader source code.
+  - **Result:** Eliminated application restarts and crash risks during shader iteration by validating candidates atomically before swapping active GL program handles.
 
 - **Exact Welzl $O(N)$ Bounding Sphere & Gribb-Hartmann Frustum Culling**
   - **Situation:** Prior frustum culling used loose axis-aligned bounding boxes and centroid approximations, resulting in false positives and redundant GPU draw overhead.
   - **Task:** Implement mathematically optimal spatial culling to maximize draw-call efficiency across dense geometry.
-  - **Action:** Implemented Emo Welzl's randomized linear-time algorithm to calculate exact minimal enclosing bounding spheres ($|R| \in \{0, 1, 2, 3, 4\}$ base cases) and combined it with single-pass Gribb-Hartmann 6-plane extraction directly from the view-projection matrix $\mathbf{M} = \mathbf{P} \times \mathbf{V}$.
-  - **Result:** Decreased off-screen draw calls by up to 65% in dense 500-entity scenes and verified plane extraction math with automated CTest suites.
+  - **Action:** Implemented Emo Welzl's randomized linear-time algorithm to calculate exact minimal enclosing bounding spheres ($|R| \in \{0, 1, 2, 3, 4\}$ base cases) and combined it with single-pass Gribb-Hartmann 6-plane extraction directly from $\mathbf{M} = \mathbf{P} \times \mathbf{V}$ across OpenGL 3.3, OpenGL ES 2.0, and Vulkan 1.3 (`IRenderer::RenderStats`).
+  - **Result:** Eliminated redundant off-screen geometry submissions via exact bounding-sphere visibility testing and live per-frame `Drawn`/`Culled`/`Calls` HUD telemetry, verified across automated CTest regression suites (`13/13` unit test suites).
 
 ---
 
 ## Profile 2: Robotics & Real-Time Physics Simulation Engineer
 
-**Focus Areas:** Rigid Body Dynamics, Bullet Physics SDK, Interactive Constraints, Raycast Picking, Continuous Collision Detection (CCD), Simulation Benchmarking.
+**Focus Areas:** Rigid Body Dynamics, Bullet Physics SDK, $121\times121$ Heightfield Terrain, Bullet3 OpenCL GPU Pipeline, Interactive Constraints, Raycast Picking, Continuous Collision Detection (CCD), Simulation Benchmarking.
 
 ### STAR Bullets
+
+- **$121\times121$ Heightfield Terrain & Bullet3 OpenCL GPU Physics Integration**
+  - **Situation:** The simulation relied on a flat planar floor and CPU-only stepping, limiting environmental realism and offering no selectable GPU acceleration path for rigid-body dynamics.
+  - **Task:** Introduce heightmap terrain with exact graphics-physics parity alongside an optional Bullet3 OpenCL GPU physics pipeline with deterministic fallback guarantees.
+  - **Action:** Engineered `HeightmapTerrain` (`std::unique_ptr`-managed $121\times121$ grid from `terrain_heightmap.png` with analytical procedural fallback) matching rendered triangle diagonals to `btHeightfieldTerrainShape`, integrated `b3GpuRigidBodyPipeline` (`--gpu-physics`) with CPU-side terrain penetration/friction correction on readback, and enforced a conservative `< 64`-body GPU policy (`kGpuPhysicsConservativeBodyFallbackThreshold = 64`) that routes larger or constrained scenes cleanly back to CPU Bullet.
+  - **Result:** Delivered zero-tunneling heightfield terrain parity across OpenGL 3.3, Vulkan 1.3, and Bullet CPU/GPU paths, validated by terrain regression cases and the `bullet_opencl_gpu_test` CTest target.
 
 - **Interactive 6-DOF Spring Raycast Picking & Constraint Manipulation**
   - **Situation:** Users were restricted to passive camera navigation with zero direct tactile interaction with dynamic rigid bodies.
@@ -63,10 +75,10 @@ Quantitative STAR (Situation, Task, Action, Result) accomplishments extracted fr
 ### STAR Bullets
 
 - **In-Engine Dear ImGui Telemetry HUD & Parameter Overlay**
-  - **Situation:** Engine developers and designers lacked runtime visibility into internal engine metrics (frame time variance, draw calls, culled meshes, rigid body counts).
-  - **Task:** Integrate a non-intrusive developer HUD overlay with real-time performance telemetry and dynamic engine parameter tuning.
-  - **Action:** Integrated Dear ImGui with GLFW and OpenGL3 backends, authored `ImGuiOverlay` with isolated lifecycle management, created real-time frametime rolling graphs, active entity counters, and dynamic UI sliders controlling gravity vectors, restitution, friction coefficients, and time-scale factors ($0.1\times$ to $2.0\times$).
-  - **Result:** Accelerated engine debugging and gameplay tuning; isolated UI input consumption using `WantCaptureMouse` and `WantCaptureKeyboard` to eliminate control bleed-through.
+  - **Situation:** Engine developers and designers lacked runtime visibility into internal engine metrics (frame time variance, active rigid bodies, physics backend state) or interactive controls across both OpenGL and Vulkan renderers.
+  - **Task:** Integrate a high-DPI, non-intrusive developer HUD overlay supporting both OpenGL 3 and Vulkan 1.3 backends with real-time telemetry and dynamic parameter tuning.
+  - **Action:** Integrated Dear ImGui across `ImGui_ImplGlfw` + `ImGui_ImplOpenGL3` and `ImGui_ImplVulkan`, authored `ImGuiOverlay` with a crisp 2x-DPI translucent dark-glass theme (`26.0f` scaled font, `ScaleAllSizes(2.0f)`), frametime rolling graphs, `Cascade Simulation` CPU/GPU backend selection & fallback status, `Particle FX & Telemetry`, and sliders for gravity, restitution, friction, time-scale ($0.1\times$ to $2.0\times$), and `Camera FOV`.
+  - **Result:** Delivered unified runtime debugging, telemetry, and backend switching across OpenGL and Vulkan while isolating UI input via `WantCaptureMouse` and `WantCaptureKeyboard`.
 
 - **Bullet Wireframe Debug Drawer (`btIDebugDraw`)**
   - **Situation:** Debugging collision hull penetration, bounding volume mismatches, and contact manifolds required blind logging or guess-work.
@@ -89,19 +101,19 @@ Quantitative STAR (Situation, Task, Action, Result) accomplishments extracted fr
 ### STAR Bullets
 
 - **Modern C++20 Architecture Hardening & Cache-Aligned Memory Arena**
-  - **Situation:** Legacy patterns relied on raw owning pointers, manual memory tracking, and unconstrained template interfaces prone to leaks and memory fragmentation.
-  - **Task:** Modernize core subsystems using modern C++20 idioms, strict RAII ownership, and fast linear allocators.
-  - **Action:** Replaced all owning pointers with `std::unique_ptr` across scene graphs and physics worlds, implemented 5 C++20 concepts (`RenderBackend`, `SpatialEntity`, `BoundingVolume`, `CollisionReceiver`, `LinearMemoryResource`), and created a 64-byte cache-aligned linear `MemoryArena` with RAII `ArenaScope` marker rewinding and non-owning `std::span` buffer views.
-  - **Result:** Guaranteed zero memory leaks across infinite scene transitions, enforced cache-line alignment to eliminate false sharing, and validated concepts at compile time via `static_assert`.
+  - **Situation:** Legacy scene and physics code relied heavily on raw pointers, manual memory tracking, and unconstrained interfaces prone to lifecycle bugs and fragmentation.
+  - **Task:** Introduce modern C++20 idioms, scoped RAII ownership for new subsystems, compile-time interface validation, and a fast linear allocator without breaking cross-platform engine parity.
+  - **Action:** Adopted `std::unique_ptr` ownership for `HeightmapTerrain` (`Simulation::terrain` via `std::make_unique`, released after Bullet world teardown in `~Simulation()`) and XML parsing (`Application::loadXML`), hardened deterministic reverse-order cleanup and RAII move semantics across `Simulation`, `RaycastPicker`, and `ProjectileSpawner`, implemented 5 C++20 concepts (`RenderBackend`, `SpatialEntity`, `BoundingVolume`, `CollisionReceiver`, `LinearMemoryResource`), and built a 64-byte cache-aligned `MemoryArena` with `ArenaScope` marker rewinding and non-owning `std::span` views.
+  - **Result:** Eliminated memory leaks across scene preset transitions and terrain lifecycles, enforced 64-byte cache-line alignment in `MemoryArena`, and verified concept compliance at compile time via `static_assert`.
 
 - **5-Platform Continuous Integration Matrix & Quality Governance**
-  - **Situation:** The project lacked automated cross-platform quality validation, leading to platform-specific configuration drift.
-  - **Task:** Establish a production-grade CI/CD pipeline validating every commit across desktop, mobile, and web targets.
-  - **Action:** Authored `.github/workflows/ci.yml` defining automated matrix builds for Windows (MSVC 2022), Linux (GCC 13, Clang 16 with headless Xvfb and AddressSanitizer), macOS (Apple Clang), and Android (NDK r26b / Gradle), alongside YAML linting and automated CTest validation.
-  - **Result:** Achieved 100% automated test pass rates across 5 operating systems, with zero memory corruption verified by AddressSanitizer and LeakSanitizer.
+  - **Situation:** The project lacked automated cross-platform quality validation, leading to platform-specific configuration drift across desktop, mobile, and WebAssembly targets.
+  - **Task:** Establish a production-grade CI/CD pipeline validating commits across desktop, mobile, and web targets, including unpatched upstream `bullet3@3.25` compatibility.
+  - **Action:** Authored `.github/workflows/ci.yml` defining matrix builds across Windows (MSVC), Linux (GCC 13, Clang 16 with headless 24-bit Xvfb, AddressSanitizer, and `-DDROIDGFXSIM_USE_PATCHED_BULLET3=OFF` compatibility builds), macOS (Apple Clang), and Android (NDK r26b / Gradle) triggered on `master`, `main`, and `v2`, paired with `web/CMakeLists.txt` and `ios/CMakeLists.txt`.
+  - **Result:** Reproducible multi-platform CI definitions verified on Windows (Debug/Release CTest `2/2`, upstream `3.25` compat CTest, 5/5 headless flags, 35s GL3/GPU/Vulkan interactive tests) alongside Linux/macOS/Android CI workflows and isolated cross-platform CMake configure checks.
 
-- **Automated Regression Test Suite Expansion (10/10 CTest Suites)**
-  - **Situation:** Advanced capabilities (raycast unprojection math, shadow projection matrices, shader compilation error states) lacked automated regression coverage.
-  - **Task:** Build automated unit test suites validating mathematical invariants and edge cases under automated CTest harnesses.
-  - **Action:** Developed 18 comprehensive regression test cases in `test_raycast.cc`, `test_shadow_map.cc`, and `test_shader_manager.cc`, verifying orthographic/perspective ray unprojection, view matrix orthonormality, slope-scaled depth bias clamping, PCF tap coordinate offsets, and atomic hot-reload fallback preservation.
-  - **Result:** Expanded automated test coverage to 10 out of 10 passing CTest suites with sub-second execution times in CI and local developer environments.
+- **Automated Regression Test Suite Expansion (13/13 Unit Test Suites + OpenCL GPU Target)**
+  - **Situation:** Advanced capabilities (raycast unprojection math, shadow projection matrices, shader compilation error states, asset path sanitization, Vulkan offscreen/frustum rendering, and OpenCL GPU physics) lacked automated regression coverage.
+  - **Task:** Build automated unit and GPU integration test targets validating mathematical invariants, security bounds, Vulkan lifecycle, and OpenCL pipeline execution under CTest harnesses.
+  - **Action:** Developed regression test suites covering `test_raycast.cc`, `test_shadow_map.cc`, `test_shader_manager.cc`, `test_asset_manager.cc` (path traversal & binary read-bound checks), `test_particle_system.cc` (burst/compaction), `test_gl_renderer.cc` (offscreen GL2/GL3 `RenderStats`, hierarchical transforms, and live default-scene visibility), and `test_vulkan.cc` (Vulkan instance, device, headless init, `RenderStats`, out-of-frustum culling, and default-scene visibility) alongside the conditional `bullet_opencl_gpu_test` target (`test_bullet_opencl.cc` with CTest skip code `77` when no OpenCL GPU or patched Bullet3 runtime is present).
+  - **Result:** Expanded automated CTest coverage to `13/13` unit test suites (`unit_tests`) plus `bullet_opencl_gpu_test` running cleanly across both patched `dependencies/bullet` and unpatched upstream `bullet3@3.25` compatibility modes.

@@ -59,6 +59,7 @@ private:
 	std::vector<GeometryNode*> geometry_nodes;
 	std::vector<MaterialNode*> materials;
 	std::map<GeometryNode*, size_t> node_material_association;
+	std::map<GeometryNode*, glm::vec3> node_center_offsets;
 };
 
 #endif //_WAVEFRONT_FACTORY_H_

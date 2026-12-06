@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.28)
 
+# Allow dependencies (e.g. Bullet) with older cmake policies to configure with modern CMake
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
+
 project(DroidGfxSim LANGUAGES C CXX OBJC OBJCXX VERSION 1.0.0)
 
 # Resolve repository root
@@ -84,10 +87,7 @@ set(IOS_SOURCES
     "${REPO_ROOT}/native/src/application/application.cc"
 )
 
-# Staged module sources (conditional inclusion)
-if(EXISTS "${REPO_ROOT}/native/src/graphics/imgui_overlay.cc")
-    list(APPEND IOS_SOURCES "${REPO_ROOT}/native/src/graphics/imgui_overlay.cc")
-endif()
+# Staged module sources (conditional inclusion; desktop GLFW/ImGui overlay excluded on iOS)
 if(EXISTS "${REPO_ROOT}/native/src/graphics/bullet_debug_drawer.cc")
     list(APPEND IOS_SOURCES "${REPO_ROOT}/native/src/graphics/bullet_debug_drawer.cc")
 endif()

@@ -2,6 +2,7 @@
 // Modernized Vulkan Environment & IRenderer Headless Unit Test Suite
 
 #include "test_helpers.h"
+#include <cstdint>
 #include <iostream>
 #include <vector>
 #include <cstring>
@@ -12,6 +13,7 @@
 #endif
 
 #if __has_include("graphics/vulkan_renderer.h")
+#include "application/application.h"
 #include "graphics/vulkan_renderer.h"
 #include "graphics/scene_graph.h"
 #include "graphics/camera.h"
@@ -201,6 +203,11 @@ int runVulkanTests() {
     {
         std::cout << "  --- Test 4: VulkanRenderer Offscreen Scene Render & Texture Upload ---" << std::endl;
         VulkanRenderer renderer;
+        ASSERT_FALSE(renderer.isVSyncEnabled());
+        renderer.setVSync(true);
+        ASSERT_TRUE(renderer.isVSyncEnabled());
+        renderer.setVSync(false);
+        ASSERT_FALSE(renderer.isVSyncEnabled());
         const bool initOk = renderer.init(nullptr);
         ASSERT_TRUE(initOk);
         if (initOk) {
@@ -256,13 +263,71 @@ int runVulkanTests() {
             ASSERT_TRUE(images.empty());
 
             renderer.render(root, &camera);
+            const IRenderer::RenderStats visibleStats = renderer.getRenderStats();
+            ASSERT_TRUE(visibleStats.rendered_nodes == 1);
+            ASSERT_TRUE(visibleStats.draw_calls == 1);
+            ASSERT_TRUE(visibleStats.culled_nodes == 0);
+
+            // Move geometry behind the camera (camera is at z=3 looking -Z) and verify frustum culling
+            trans->matrix = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 50.0f));
+            renderer.render(root, &camera);
+            const IRenderer::RenderStats culledStats = renderer.getRenderStats();
+            ASSERT_TRUE(culledStats.rendered_nodes == 0);
+            ASSERT_TRUE(culledStats.culled_nodes == 1);
+            ASSERT_TRUE(culledStats.draw_calls == 0);
+
+            // Null scene root + mesh cache clear & cleanup teardown
+            renderer.render(nullptr, &camera);
+            const IRenderer::RenderStats emptyStats = renderer.getRenderStats();
+            ASSERT_TRUE(emptyStats.rendered_nodes == 0);
+            ASSERT_TRUE(emptyStats.culled_nodes == 0);
+            ASSERT_TRUE(emptyStats.draw_calls == 0);
+
             renderer.clearMeshCache();
             renderer.cleanup();
             scenegraph::destroy(root);
-            std::cout << "  [PASS] VulkanRenderer offscreen scene render & texture upload verified." << std::endl;
+            std::cout << "  [PASS] VulkanRenderer offscreen scene render, RenderStats, culling & teardown verified." << std::endl;
         } else {
             renderer.cleanup();
             std::cout << "  [NOTICE] Skipping Test 4 offscreen draw pass (no physical Vulkan device)." << std::endl;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 5: VulkanRenderer Application Default Scene Visibility Regression
+    // -------------------------------------------------------------------------
+    {
+        std::cout << "  --- Test 5: VulkanRenderer Application Default Scene Visibility ---" << std::endl;
+        VulkanRenderer renderer;
+        ASSERT_FALSE(renderer.isVSyncEnabled());
+        renderer.setVSync(true);
+        ASSERT_TRUE(renderer.isVSyncEnabled());
+        renderer.setVSync(false);
+        ASSERT_FALSE(renderer.isVSyncEnabled());
+        const bool initOk = renderer.init(nullptr);
+        if (initOk) {
+            Application app;
+            ASSERT_TRUE(app.scenegraph_root != nullptr);
+            ASSERT_TRUE(app.camera != nullptr);
+            app.resize(1200, 800);
+
+            renderer.loadTextures(app.images);
+            ASSERT_TRUE(app.images.empty());
+
+            renderer.render(app.scenegraph_root, app.camera);
+            const IRenderer::RenderStats appStats = renderer.getRenderStats();
+            std::cout << "  [Vulkan Application Default Scene] rendered=" << appStats.rendered_nodes
+                      << ", culled=" << appStats.culled_nodes
+                      << ", draw_calls=" << appStats.draw_calls << std::endl;
+            ASSERT_TRUE(appStats.rendered_nodes >= 40);
+            ASSERT_TRUE(appStats.culled_nodes <= 5);
+
+            renderer.clearMeshCache();
+            renderer.cleanup();
+            std::cout << "  [PASS] VulkanRenderer Application default scene visibility verified." << std::endl;
+        } else {
+            renderer.cleanup();
+            std::cout << "  [NOTICE] Skipping Test 5 default scene visibility (no physical Vulkan device)." << std::endl;
         }
     }
 #endif

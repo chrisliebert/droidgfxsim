@@ -134,6 +134,7 @@ bool ScenePresets::loadPreset(int preset_index, Application* app, Simulation* si
             return false;
         }
     } else if (target_sim) {
+#if !defined(__ANDROID__)
         // Isolated simulation mode (e.g. headless unit testing)
         AssetManager asset_mgr;
         std::string xml_text = asset_mgr.loadTextFile(info.xml_file);
@@ -153,6 +154,9 @@ bool ScenePresets::loadPreset(int preset_index, Application* app, Simulation* si
             doc.parse<0>(xml_buf.data());
             target_sim->parseXMLNode(doc.first_node(), nullptr);
         }
+#else
+        LOGE("ScenePresets::loadPreset: Isolated preset load without Application requires AAssetManager on Android");
+#endif
     }
 
     // 4. Configure camera view and orientation
@@ -227,6 +231,7 @@ bool ScenePresets::loadPreset(int preset_index, Application* app, Simulation* si
                                 pn->collision_shape = shape;
                                 pn->mass = mass;
                                 pn->transform_node = tn;
+                                bindPhysicsUserPointer(body, pn);
 
                                 int obj_idx = target_sim->dynamics_world->getNumCollisionObjects() - 1;
                                 target_sim->collision_node_index.insert(std::make_pair(obj_idx, pn));

@@ -1,11 +1,17 @@
 // Copyright (C) 2017-2026 Chris Liebert
 
+#if defined(__EMSCRIPTEN__)
+#include <GLES3/gl3.h>
+#include <emscripten.h>
+#else
 #include <glad/glad.h>
+#endif
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <utility>
 
 #define DESKTOP_APP 1
 #include "application/application.h"
@@ -26,22 +32,64 @@
 #endif
 
 #ifndef MAX_SEQUENTIAL_UPDATE_COUNT
-#define MAX_SEQUENTIAL_UPDATE_COUNT 60
+#define MAX_SEQUENTIAL_UPDATE_COUNT 4
 #endif
 
-int width = 1200;
-int height = 800;
+int width = 1600;
+int height = 1000;
 Application* application = nullptr;
 bool is_mouse_dragging = false;
 double last_mouse_x = 0.0;
 double last_mouse_y = 0.0;
 bool headless = false;
 bool using_vulkan = false;
+static bool g_vulkan_supported = false;
+static bool desired_gpu_physics = false;
+static int desired_gpu_body_threshold = kGpuPhysicsConservativeBodyFallbackThreshold;
 ImGuiOverlay imgui_overlay;
 ParticleSystem particle_system;
 #if defined(DROIDGFXSIM_ENABLE_VULKAN)
 static VulkanRenderer* g_vk_renderer = nullptr;
 #endif
+
+bool physicsGpuAvailable(const Simulation* simulation) {
+	return simulation && simulation->isGPUPhysicsAvailable();
+}
+
+bool physicsGpuActive(const Simulation* simulation) {
+	return simulation && simulation->isGPUPhysicsActive();
+}
+
+void setPhysicsBackend(Simulation* simulation, bool use_gpu) {
+	if (simulation) {
+		simulation->setPhysicsBackend(use_gpu);
+	}
+}
+
+static void syncSimulationPhysicsBackend(Simulation* simulation) {
+	if (simulation) {
+		simulation->setGpuBodyThreshold(desired_gpu_body_threshold);
+		simulation->setPhysicsBackend(desired_gpu_physics);
+	}
+}
+
+static bool loadScenePresetWithSync(int preset_index) {
+	if (!application) {
+		return false;
+	}
+	const bool loaded = application->loadScenePreset(preset_index);
+	syncSimulationPhysicsBackend(application->simulation);
+	return loaded;
+}
+
+static void syncOverlayBackendState() {
+	if (imgui_overlay.isInitialized()) {
+		auto& controls = imgui_overlay.getControls();
+		controls.vulkan_supported = g_vulkan_supported;
+		controls.vulkan_backend_active = using_vulkan;
+		controls.requested_vulkan_backend = using_vulkan;
+	}
+}
 
 static void syncVulkanSceneResources() {
 #if defined(DROIDGFXSIM_ENABLE_VULKAN)
@@ -124,16 +172,16 @@ void keyboardFunc(GLFWwindow* window, int key, int scancode, int action, int mod
 				LOGI("Continuous Cascade Mode %s", application->cascade_mode_active ? "ENABLED" : "DISABLED");
 			}
 			if (key == GLFW_KEY_1 && action == GLFW_PRESS) {
-				if (application->loadScenePreset(0)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(0)) syncVulkanSceneResources();
 			}
 			if (key == GLFW_KEY_2 && action == GLFW_PRESS) {
-				if (application->loadScenePreset(1)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(1)) syncVulkanSceneResources();
 			}
 			if (key == GLFW_KEY_3 && action == GLFW_PRESS) {
-				if (application->loadScenePreset(2)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(2)) syncVulkanSceneResources();
 			}
 			if (key == GLFW_KEY_4 && action == GLFW_PRESS) {
-				if (application->loadScenePreset(3)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(3)) syncVulkanSceneResources();
 			}
 			if (key == GLFW_KEY_0 && action == GLFW_PRESS) {
 				delete application;
@@ -242,8 +290,12 @@ static GLFWwindow* createAppWindow(bool force_gl3, bool is_headless, bool vulkan
 		glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
 	} else if (force_gl3) {
 		glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+#if defined(__EMSCRIPTEN__)
+		glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
+#else
 		glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
 		glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+#endif
 	}
 
 	if (is_headless) {
@@ -263,21 +315,28 @@ static GLFWwindow* createAppWindow(bool force_gl3, bool is_headless, bool vulkan
 
 	if (!vulkan_mode) {
 		glfwMakeContextCurrent(win);
+#if !defined(__EMSCRIPTEN__)
 		if (!gladLoadGLLoader((GLADloadproc) glfwGetProcAddress)) {
 			LOGE("Failed to initialize GLAD!");
 		}
 		glfwSwapInterval(0);
 		LOGI("OpenGL %i.%i initialized", GLVersion.major, GLVersion.minor);
+#else
+		LOGI("OpenGL WebGL2/GLES3 initialized");
+#endif
 		if (!is_headless) {
 			imgui_overlay.init(win);
+			syncOverlayBackendState();
 		}
 	}
 
 	return win;
 }
 
-static void renderImGuiWidgets(double frame_time, bool& reset_vk_cache) {
+static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, bool& reset_vk_cache, bool& switch_backend_requested, bool& switch_to_vulkan) {
 	reset_vk_cache = false;
+	switch_backend_requested = false;
+	switch_to_vulkan = using_vulkan;
 	if (headless || !application || !imgui_overlay.isInitialized()) {
 		return;
 	}
@@ -287,62 +346,127 @@ static void renderImGuiWidgets(double frame_time, bool& reset_vk_cache) {
 	data.fps = fps;
 	data.frame_time_ms = static_cast<float>(frame_time * 1000.0);
 	data.rigid_body_count = application->getRigidBodyCount();
-	data.rendered_count = application->getRigidBodyCount();
+	if (renderer) {
+		const IRenderer::RenderStats stats = renderer->getRenderStats();
+		data.rendered_count = stats.rendered_nodes;
+		data.culled_count = stats.culled_nodes;
+		data.draw_calls = stats.draw_calls;
+	}
 
 	imgui_overlay.beginFrame();
 	imgui_overlay.renderHUD(data);
 
 	// Aerial Cascade Spawner & Telemetry (top-right, rendered first to measure dynamic bottom)
+	const ImGuiIO& io = ImGui::GetIO();
+	const float max_cascade_height = 460.0f;
 	ImGui::SetNextWindowBgAlpha(0.36f);
-	ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x - 12.0f, 12.0f), ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
-	ImGui::SetNextWindowSizeConstraints(ImVec2(430.0f, 0.0f), ImVec2(540.0f, 420.0f));
-	ImGui::Begin("Cascade Simulation", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
-	ImGui::PushItemWidth(190.0f);
-	ImGui::Checkbox("Continuous Cascade (C)", &application->cascade_mode_active);
-	ImGui::SliderFloat("Spawn Rate", &application->cascade_spawn_rate, 0.5f, 100.0f, "%.1f obj/s", ImGuiSliderFlags_Logarithmic);
-	ImGui::SliderInt("Pool Limit", &application->max_debris_pool, 20, 250, "%d objs");
-	if (ImGui::Button("Pour Wave (20)")) {
-		application->spawnSummitWave(20);
+	ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, 12.0f), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+	ImGui::SetNextWindowSizeConstraints(ImVec2(430.0f, 0.0f), ImVec2(540.0f, max_cascade_height));
+	float cascade_bottom = 12.0f;
+	if (ImGui::Begin("Cascade Simulation", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+		ImGui::PushItemWidth(190.0f);
+		ImGui::Checkbox("Continuous Cascade (C)", &application->cascade_mode_active);
+		ImGui::SliderFloat("Spawn Rate", &application->cascade_spawn_rate, 0.5f, 400.0f, "%.1f obj/s", ImGuiSliderFlags_Logarithmic);
+		ImGui::SliderInt("Pool Limit", &application->max_debris_pool, 20, 1000, "%d objs");
+		ImGui::Separator();
+		ImGui::TextUnformatted("Physics Backend");
+		if (application->simulation) {
+			int physics_backend_selection = desired_gpu_physics ? 1 : 0;
+			const bool gpu_available = physicsGpuAvailable(application->simulation);
+
+			if (ImGui::RadioButton("CPU", physics_backend_selection == 0)) {
+				desired_gpu_physics = false;
+				physics_backend_selection = 0;
+				syncSimulationPhysicsBackend(application->simulation);
+			}
+			ImGui::SameLine();
+			if (ImGui::RadioButton("GPU", physics_backend_selection == 1)) {
+				desired_gpu_physics = true;
+				physics_backend_selection = 1;
+				syncSimulationPhysicsBackend(application->simulation);
+			}
+			int gpu_limit = desired_gpu_body_threshold;
+			if (ImGui::SliderInt("GPU Body Limit", &gpu_limit, 16, 4096, "%d bodies")) {
+				desired_gpu_body_threshold = gpu_limit;
+				syncSimulationPhysicsBackend(application->simulation);
+			}
+
+			if (gpu_available) {
+				if (physicsGpuActive(application->simulation)) {
+					ImGui::TextUnformatted("Active: GPU");
+				} else if (physics_backend_selection == 1) {
+					ImGui::PushTextWrapPos(0.0f);
+					const int active_limit = application->simulation->getGpuBodyThreshold();
+					if (application->getRigidBodyCount() >= active_limit) {
+						ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
+							"Large world (%d+ bodies): CPU fallback active", active_limit);
+					} else {
+						ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
+							"Scene unsupported by GPU; fallback active: CPU");
+					}
+					ImGui::PopTextWrapPos();
+				} else {
+					ImGui::TextUnformatted("Active: CPU");
+				}
+			} else if (physics_backend_selection == 1) {
+				ImGui::PushTextWrapPos(0.0f);
+				ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.20f, 1.0f),
+					"GPU unavailable; fallback active: CPU");
+				ImGui::PopTextWrapPos();
+			} else {
+				ImGui::TextUnformatted("Active: CPU");
+			}
+		}
+		if (ImGui::Button("Pour Wave (20)")) {
+			application->spawnSummitWave(20);
+		}
+		ImGui::SameLine();
+		ImGui::Text("Bodies: %d", application->getRigidBodyCount());
+		ImGui::PopItemWidth();
+		const float rendered_bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
+		const float content_bottom = std::min(
+			ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y + ImGui::GetStyle().WindowPadding.y,
+			ImGui::GetWindowPos().y + max_cascade_height);
+		cascade_bottom = std::max(rendered_bottom, content_bottom);
+	} else {
+		cascade_bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
 	}
-	ImGui::SameLine();
-	ImGui::Text("Bodies: %d", application->getRigidBodyCount());
-	ImGui::PopItemWidth();
-	const float cascade_bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
 	ImGui::End();
 
 	// Particle System Telemetry & Interactive Controls (cleanly below Cascade Simulation)
 	static int ui_burst_count = 40;
-	const float particle_top_y = std::max(260.0f, cascade_bottom + 16.0f);
+	const float particle_top_y = cascade_bottom + 14.0f;
 	ImGui::SetNextWindowBgAlpha(0.36f);
-	ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x - 12.0f, particle_top_y), ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
+	ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, particle_top_y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
 	ImGui::SetNextWindowSizeConstraints(ImVec2(410.0f, 0.0f), ImVec2(540.0f, 340.0f));
-	ImGui::Begin("Particle FX & Telemetry", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
-	ImGui::Text("Particles: %zu / %zu", particle_system.getActiveCount(), particle_system.getMaxCapacity());
-	float frac = static_cast<float>(particle_system.getActiveCount()) / static_cast<float>(particle_system.getMaxCapacity());
-	ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f));
-	ImGui::PushItemWidth(180.0f);
-	ImGui::SliderInt("Burst", &ui_burst_count, 5, 200);
-	ImGui::PopItemWidth();
-	if (ImGui::Button("Spark Burst")) {
-		if (application && application->camera) {
-			particle_system.emitBurst(
-				application->camera->position + application->camera->direction * 5.0f,
-				glm::vec3(0.0f, 1.0f, 0.0f),
-				ui_burst_count,
-				glm::vec4(1.0f, 0.6f, 0.1f, 1.0f)
-			);
-		} else {
-			particle_system.emitBurst(
-				glm::vec3(0.0f, 2.0f, 0.0f),
-				glm::vec3(0.0f, 1.0f, 0.0f),
-				ui_burst_count,
-				glm::vec4(1.0f, 0.6f, 0.1f, 1.0f)
-			);
+	if (ImGui::Begin("Particle FX & Telemetry", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+		ImGui::Text("Particles: %zu / %zu", particle_system.getActiveCount(), particle_system.getMaxCapacity());
+		float frac = static_cast<float>(particle_system.getActiveCount()) / static_cast<float>(particle_system.getMaxCapacity());
+		ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f));
+		ImGui::PushItemWidth(180.0f);
+		ImGui::SliderInt("Burst", &ui_burst_count, 5, 800);
+		ImGui::PopItemWidth();
+		if (ImGui::Button("Spark Burst")) {
+			if (application && application->camera) {
+				particle_system.emitBurst(
+					application->camera->position + application->camera->direction * 5.0f,
+					glm::vec3(0.0f, 1.0f, 0.0f),
+					ui_burst_count,
+					glm::vec4(1.0f, 0.6f, 0.1f, 1.0f)
+				);
+			} else {
+				particle_system.emitBurst(
+					glm::vec3(0.0f, 2.0f, 0.0f),
+					glm::vec3(0.0f, 1.0f, 0.0f),
+					ui_burst_count,
+					glm::vec4(1.0f, 0.6f, 0.1f, 1.0f)
+				);
+			}
 		}
-	}
-	ImGui::SameLine();
-	if (ImGui::Button("Clear")) {
-		particle_system.clear();
+		ImGui::SameLine();
+		if (ImGui::Button("Clear")) {
+			particle_system.clear();
+		}
 	}
 	ImGui::End();
 
@@ -353,7 +477,7 @@ static void renderImGuiWidgets(double frame_time, bool& reset_vk_cache) {
 	}
 	if (controls.preset_changed) {
 		controls.preset_changed = false;
-		if (application->loadScenePreset(controls.selected_preset)) {
+		if (loadScenePresetWithSync(controls.selected_preset)) {
 			reset_vk_cache = true;
 		}
 	}
@@ -361,36 +485,224 @@ static void renderImGuiWidgets(double frame_time, bool& reset_vk_cache) {
 	    std::abs(controls.camera_fov - application->camera->fov_degrees) > 0.01f) {
 		application->setCameraFov(controls.camera_fov);
 	}
+	if (controls.vsync_changed) {
+		controls.vsync_changed = false;
+		if (using_vulkan) {
+#if defined(DROIDGFXSIM_ENABLE_VULKAN)
+			if (g_vk_renderer) {
+				g_vk_renderer->setVSync(controls.vsync_enabled);
+			}
+#endif
+		} else {
+#if !defined(__EMSCRIPTEN__)
+			glfwSwapInterval(controls.vsync_enabled ? 1 : 0);
+#endif
+		}
+	}
+	if (controls.backend_switch_requested) {
+		controls.backend_switch_requested = false;
+		switch_backend_requested = true;
+		switch_to_vulkan = controls.requested_vulkan_backend;
+	}
 
 	imgui_overlay.endFrame();
+}
+
+struct MainLoopState {
+	GLFWwindow* window = nullptr;
+	IRenderer* renderer = nullptr;
+	bool force_gl2 = false;
+	bool force_gl3 = false;
+	bool force_gpu_physics = false;
+	const double dt = 0.0175;
+	double current_time = 0.0;
+	double accumulator = 0.0;
+};
+
+static bool switchRenderBackend(MainLoopState& state, bool target_vulkan) {
+#if defined(__EMSCRIPTEN__)
+	return !target_vulkan;
+#else
+	if (target_vulkan == using_vulkan) {
+		return true;
+	}
+	if (target_vulkan && !g_vulkan_supported) {
+		return false;
+	}
+
+	SimulationControls saved_controls = imgui_overlay.getControls();
+	saved_controls.backend_switch_requested = false;
+	saved_controls.vsync_changed = false;
+
+	if (state.window) {
+		glfwGetWindowSize(state.window, &width, &height);
+	}
+
+	if (!headless) {
+		imgui_overlay.shutdown();
+	}
+	if (!using_vulkan) {
+		particle_system.cleanupGL();
+	}
+#if defined(DROIDGFXSIM_ENABLE_VULKAN)
+	if (using_vulkan && g_vk_renderer) {
+		g_vk_renderer->setOverlay(nullptr);
+	}
+#endif
+	if (state.renderer) {
+		delete state.renderer;
+		state.renderer = nullptr;
+	}
+#if defined(DROIDGFXSIM_ENABLE_VULKAN)
+	g_vk_renderer = nullptr;
+#endif
+	if (state.window) {
+		glfwDestroyWindow(state.window);
+		state.window = nullptr;
+	}
+
+	using_vulkan = target_vulkan;
+	state.window = createAppWindow(state.force_gl3, headless, using_vulkan);
+
+	if (using_vulkan) {
+#if defined(DROIDGFXSIM_ENABLE_VULKAN)
+		if (state.window) {
+			VulkanRenderer* vk_renderer = nullptr;
+			bool vk_ok = false;
+			try {
+				LOGI("Attempting Vulkan renderer initialization...");
+				vk_renderer = new VulkanRenderer();
+				vk_ok = vk_renderer->init(headless ? nullptr : state.window);
+			} catch (...) {
+				LOGE("VulkanRenderer exception caught during backend switch, falling back to OpenGL");
+				vk_ok = false;
+			}
+			if (vk_ok && vk_renderer) {
+				g_vk_renderer = vk_renderer;
+				if (application) {
+					if (application->images.empty()) {
+						application->reloadImages();
+					}
+					g_vk_renderer->loadTextures(application->images);
+				}
+				if (!headless && !imgui_overlay.isInitialized()) {
+					imgui_overlay.initVulkan(state.window, g_vk_renderer->getImGuiInitInfo());
+				}
+				g_vk_renderer->setOverlay((!headless && imgui_overlay.isInitialized()) ? &imgui_overlay : nullptr);
+				g_vk_renderer->setVSync(saved_controls.vsync_enabled);
+				state.renderer = g_vk_renderer;
+			} else {
+				delete vk_renderer;
+				vk_renderer = nullptr;
+				g_vk_renderer = nullptr;
+				state.renderer = nullptr;
+				if (!headless) {
+					imgui_overlay.shutdown();
+				}
+				if (state.window) {
+					glfwDestroyWindow(state.window);
+					state.window = nullptr;
+				}
+				LOGE("VulkanRenderer initialization failed during backend switch, falling back to OpenGL");
+				using_vulkan = false;
+			}
+		} else {
+			LOGE("Failed to open Vulkan GLFW window during backend switch, falling back to OpenGL");
+			using_vulkan = false;
+		}
+#else
+		using_vulkan = false;
+#endif
+	}
+
+	if (!using_vulkan) {
+		if (!state.window) {
+			state.window = createAppWindow(state.force_gl3, headless, false);
+			if (!state.window) {
+				LOGE("Failed to open fallback OpenGL GLFW window during backend switch.");
+				return false;
+			}
+		}
+		if (application) {
+			if (application->images.empty()) {
+				application->reloadImages();
+			}
+			if (state.force_gl2 || GLVersion.major < 3) {
+				state.renderer = new GL2SceneGraphRenderer(application->images);
+			} else {
+				state.renderer = new GL3SceneGraphRenderer(application->images);
+			}
+		}
+		glfwSwapInterval(saved_controls.vsync_enabled ? 1 : 0);
+	}
+
+	if (!headless && imgui_overlay.isInitialized()) {
+		auto& controls = imgui_overlay.getControls();
+		controls = saved_controls;
+		controls.vulkan_supported = g_vulkan_supported;
+		controls.vulkan_backend_active = using_vulkan;
+		controls.backend_switch_requested = false;
+		controls.requested_vulkan_backend = using_vulkan;
+		controls.vsync_changed = false;
+	}
+
+	int fb_w = 0, fb_h = 0;
+	glfwGetFramebufferSize(state.window, &fb_w, &fb_h);
+	if (!using_vulkan) {
+		glViewport(0, 0, fb_w, fb_h);
+	}
+#if defined(DROIDGFXSIM_ENABLE_VULKAN)
+	else if (g_vk_renderer) {
+		g_vk_renderer->onResize(fb_w, fb_h);
+	}
+#endif
+	if (application) {
+		application->resize(fb_w, fb_h);
+		application->setCameraFov(saved_controls.camera_fov);
+	}
+	state.current_time = glfwGetTime();
+	state.accumulator = 0.0;
+	return using_vulkan == target_vulkan;
+#endif
 }
 
 int main(int argc, char** argv) {
 	bool force_gl2 = false;
 	bool force_gl3 = false;
+	bool force_opengl = false;
 	bool force_vulkan = false;
+	bool force_gpu_physics = false;
 
 	for (int i = 1; i < argc; i++) {
-		if (strcmp(argv[i], "--gl2") == 0) force_gl2 = true;
-		if (strcmp(argv[i], "--gl3") == 0) force_gl3 = true;
+		if (strcmp(argv[i], "--gl2") == 0) { force_gl2 = true; force_opengl = true; }
+		if (strcmp(argv[i], "--gl3") == 0) { force_gl3 = true; force_opengl = true; }
+		if (strcmp(argv[i], "--opengl") == 0 || strcmp(argv[i], "--gl") == 0) force_opengl = true;
 		if (strcmp(argv[i], "--vulkan") == 0) force_vulkan = true;
+		if (strcmp(argv[i], "--gpu-physics") == 0) force_gpu_physics = true;
 		if (strcmp(argv[i], "--headless") == 0) headless = true;
 	}
+	desired_gpu_physics = force_gpu_physics;
 
 	if (!glfwInit()) {
 		LOGE("Failed to initialize GLFW.");
 		return -1;
 	}
 
-	if (force_vulkan) {
 #if defined(DROIDGFXSIM_ENABLE_VULKAN)
-		if (VulkanRenderer::isSupported()) {
+	g_vulkan_supported = VulkanRenderer::isSupported();
+#endif
+
+	if (force_vulkan || !force_opengl) {
+#if defined(DROIDGFXSIM_ENABLE_VULKAN)
+		if (g_vulkan_supported) {
 			using_vulkan = true;
-		} else {
+		} else if (force_vulkan) {
 			LOGI("[WARNING] --vulkan requested, but Vulkan is not supported on this system. Falling back to OpenGL.");
 		}
 #else
-		LOGI("[WARNING] --vulkan requested, but Vulkan backend is not built into this configuration. Falling back to OpenGL.");
+		if (force_vulkan) {
+			LOGI("[WARNING] --vulkan requested, but Vulkan backend is not built into this configuration. Falling back to OpenGL.");
+		}
 #endif
 	}
 
@@ -404,47 +716,53 @@ int main(int argc, char** argv) {
 	particle_system.init(2000);
 
 	{
-		const double dt = 0.0175;
-		double current_time = glfwGetTime();
-		double accumulator = 0.0;
-
-		IRenderer* renderer = nullptr;
-
-		while (window != nullptr && glfwWindowShouldClose(window) == GLFW_FALSE) {
+		auto stepAndRenderFrame = [](MainLoopState& state) -> bool {
+			if (!state.window || glfwWindowShouldClose(state.window) == GLFW_TRUE) {
+				return false;
+			}
 			glfwPollEvents();
 			double new_time = glfwGetTime();
-			double frame_time = new_time - current_time;
-			current_time = new_time;
-			accumulator += frame_time;
+			double frame_time = std::clamp(new_time - state.current_time, 0.0, 0.25);
+			state.current_time = new_time;
+			state.accumulator += frame_time;
 			unsigned sequential_update_count = 0;
+			const double step_loop_start = glfwGetTime();
 
-			while (accumulator >= dt) {
-				glfwPollEvents();
-				if (glfwWindowShouldClose(window) == GLFW_TRUE) {
+			while (state.accumulator >= state.dt) {
+				if (glfwWindowShouldClose(state.window) == GLFW_TRUE) {
 					break;
 				}
 
 				if (!application) {
-					if (!using_vulkan && renderer) {
-						delete renderer;
-						renderer = nullptr;
+					if (!using_vulkan && state.renderer) {
+						delete state.renderer;
+						state.renderer = nullptr;
 					}
 					application = new Application();
 					assert(application);
+					syncSimulationPhysicsBackend(application->simulation);
+					if (state.force_gpu_physics && desired_gpu_physics && application->simulation &&
+					    !physicsGpuAvailable(application->simulation)) {
+						static bool logged_gpu_unavailable_warning = false;
+						if (!logged_gpu_unavailable_warning) {
+							LOGI("[WARNING] --gpu-physics requested, but no GPU physics device is available; using CPU.");
+							logged_gpu_unavailable_warning = true;
+						}
+					}
 
 					if (using_vulkan) {
 #if defined(DROIDGFXSIM_ENABLE_VULKAN)
 						if (g_vk_renderer) {
 							g_vk_renderer->clearMeshCache();
 							g_vk_renderer->loadTextures(application->images);
-							renderer = g_vk_renderer;
+							state.renderer = g_vk_renderer;
 						} else {
 							VulkanRenderer* vk_renderer = nullptr;
 							bool vk_ok = false;
 							try {
 								LOGI("Attempting Vulkan renderer initialization...");
 								vk_renderer = new VulkanRenderer();
-								vk_ok = vk_renderer->init(headless ? nullptr : window);
+								vk_ok = vk_renderer->init(headless ? nullptr : state.window);
 							} catch (...) {
 								LOGE("VulkanRenderer exception caught, falling back to OpenGL");
 								vk_ok = false;
@@ -453,20 +771,21 @@ int main(int argc, char** argv) {
 								g_vk_renderer = vk_renderer;
 								g_vk_renderer->loadTextures(application->images);
 								if (!headless && !imgui_overlay.isInitialized()) {
-									imgui_overlay.initVulkan(window, g_vk_renderer->getImGuiInitInfo());
+									imgui_overlay.initVulkan(state.window, g_vk_renderer->getImGuiInitInfo());
+									syncOverlayBackendState();
 								}
 								g_vk_renderer->setOverlay((!headless && imgui_overlay.isInitialized()) ? &imgui_overlay : nullptr);
-								renderer = g_vk_renderer;
+								state.renderer = g_vk_renderer;
 							} else {
 								delete vk_renderer;
 								vk_renderer = nullptr;
 								g_vk_renderer = nullptr;
-								renderer = nullptr;
+								state.renderer = nullptr;
 								LOGE("VulkanRenderer initialization failed, falling back to OpenGL");
 								using_vulkan = false;
-								glfwDestroyWindow(window);
-								window = createAppWindow(force_gl3, headless, false);
-								if (!window) {
+								glfwDestroyWindow(state.window);
+								state.window = createAppWindow(state.force_gl3, headless, false);
+								if (!state.window) {
 									LOGE("Failed to open fallback OpenGL GLFW window.");
 									break;
 								}
@@ -477,16 +796,20 @@ int main(int argc, char** argv) {
 #endif
 					}
 
-					if (!renderer) {
-						if (force_gl2 || GLVersion.major < 3) {
-							renderer = new GL2SceneGraphRenderer(application->images);
+					if (!state.renderer) {
+#if defined(__EMSCRIPTEN__)
+						if (state.force_gl2) {
+#else
+						if (state.force_gl2 || GLVersion.major < 3) {
+#endif
+							state.renderer = new GL2SceneGraphRenderer(application->images);
 						} else {
-							renderer = new GL3SceneGraphRenderer(application->images);
+							state.renderer = new GL3SceneGraphRenderer(application->images);
 						}
 					}
-					assert(renderer);
+					assert(state.renderer);
 					int fb_w = 0, fb_h = 0;
-					glfwGetFramebufferSize(window, &fb_w, &fb_h);
+					glfwGetFramebufferSize(state.window, &fb_w, &fb_h);
 					if (!using_vulkan) {
 						glViewport(0, 0, fb_w, fb_h);
 					}
@@ -494,12 +817,12 @@ int main(int argc, char** argv) {
 					if (!headless && imgui_overlay.isInitialized()) {
 						application->setCameraFov(imgui_overlay.getControls().camera_fov);
 					}
-					current_time = glfwGetTime();
-					accumulator = 0.0;
+					state.current_time = glfwGetTime();
+					state.accumulator = 0.0;
 				}
 
 				application->step();
-				particle_system.update(static_cast<float>(dt));
+				particle_system.update(static_cast<float>(state.dt));
 
 				// Detect dynamic physics impacts for contact sparks
 				if (application->simulation && application->simulation->dynamics_world) {
@@ -527,36 +850,32 @@ int main(int argc, char** argv) {
 					}
 				}
 
-				accumulator -= dt;
+				state.accumulator -= state.dt;
 				sequential_update_count++;
 
-				if (sequential_update_count > MAX_SEQUENTIAL_UPDATE_COUNT) {
-					application->render(renderer);
-					if (!using_vulkan) {
-						application->renderDebug();
-						if (application->camera) {
-							glm::mat4 vp = application->camera->projection_matrix * application->camera->modelview_matrix;
-							particle_system.render(vp);
-						}
-						glfwSwapBuffers(window);
-					}
+				if (sequential_update_count >= MAX_SEQUENTIAL_UPDATE_COUNT ||
+				    (glfwGetTime() - step_loop_start) >= state.dt) {
+					state.accumulator = std::fmod(state.accumulator, state.dt);
+					break;
 				}
 			}
 
-			if (!window) {
-				break;
+			if (!state.window) {
+				return false;
 			}
 
-			if (application && renderer) {
+			if (application && state.renderer) {
+				bool switch_backend_requested = false;
+				bool switch_to_vulkan = using_vulkan;
 				if (using_vulkan) {
 					bool reset_vk_cache = false;
-					renderImGuiWidgets(frame_time, reset_vk_cache);
+					renderImGuiWidgets(frame_time, state.renderer, reset_vk_cache, switch_backend_requested, switch_to_vulkan);
 					if (reset_vk_cache) {
 						syncVulkanSceneResources();
 					}
-					application->render(renderer);
+					application->render(state.renderer);
 				} else {
-					application->render(renderer);
+					application->render(state.renderer);
 					application->renderDebug();
 					if (application->camera) {
 						glm::mat4 vp = application->camera->projection_matrix * application->camera->modelview_matrix;
@@ -564,21 +883,56 @@ int main(int argc, char** argv) {
 					}
 
 					bool reset_vk_cache = false;
-					renderImGuiWidgets(frame_time, reset_vk_cache);
+					renderImGuiWidgets(frame_time, state.renderer, reset_vk_cache, switch_backend_requested, switch_to_vulkan);
 					(void)reset_vk_cache;
 
-					glfwSwapBuffers(window);
+					glfwSwapBuffers(state.window);
+				}
+				if (switch_backend_requested) {
+					switchRenderBackend(state, switch_to_vulkan);
 				}
 			}
 
-			if (headless && current_time > 2.0) {
+			if (headless && state.current_time > 2.0) {
 				// Headless test verification exit
-				break;
+				return false;
 			}
+			return true;
+		};
+
+		MainLoopState loop_state;
+		loop_state.window = window;
+		loop_state.force_gl2 = force_gl2;
+		loop_state.force_gl3 = force_gl3;
+		loop_state.force_gpu_physics = force_gpu_physics;
+		loop_state.current_time = glfwGetTime();
+
+#if defined(__EMSCRIPTEN__)
+		struct EmscriptenLoopBridge {
+			MainLoopState* state;
+			bool (*step_fn)(MainLoopState&);
+		};
+		EmscriptenLoopBridge bridge{&loop_state, +stepAndRenderFrame};
+		emscripten_set_main_loop_arg(
+			[](void* arg) {
+				auto* b = static_cast<EmscriptenLoopBridge*>(arg);
+				if (!b->step_fn(*b->state)) {
+					emscripten_cancel_main_loop();
+				}
+			},
+			&bridge, 0, true);
+		window = loop_state.window;
+#else
+		while (stepAndRenderFrame(loop_state)) {
 		}
+		window = loop_state.window;
+#endif
 
 		if (!headless) {
 			imgui_overlay.shutdown();
+		}
+		if (!using_vulkan) {
+			particle_system.cleanupGL();
 		}
 
 		if (window) {
@@ -589,9 +943,9 @@ int main(int argc, char** argv) {
 			g_vk_renderer->setOverlay(nullptr);
 		}
 #endif
-		if (renderer) {
-			delete renderer;
-			renderer = nullptr;
+		if (loop_state.renderer) {
+			delete loop_state.renderer;
+			loop_state.renderer = nullptr;
 		}
 #if defined(DROIDGFXSIM_ENABLE_VULKAN)
 		g_vk_renderer = nullptr;

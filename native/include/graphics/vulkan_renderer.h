@@ -5,6 +5,7 @@
 
 #include "graphics/renderer_interface.h"
 #include "graphics/imgui_overlay.h"
+#include "graphics/Frustum.h"
 #include <vector>
 #include <string>
 #include <map>
@@ -68,12 +69,15 @@ public:
     bool init(GLFWwindow* window = nullptr);
     void cleanup();
     virtual void render(scenegraph::Node* node, Camera* camera) override;
+    virtual RenderStats getRenderStats() const override;
     static bool isSupported();
 
     void loadTextures(std::map<std::string, Image*>& images);
     void setOverlay(ImGuiOverlay* overlay);
     ImGuiVulkanInitInfo getImGuiInitInfo() const;
     void onResize(int width, int height);
+    void setVSync(bool enabled);
+    bool isVSyncEnabled() const { return vsync_enabled; }
     void clearMeshCache();
 
     // Helper initialization methods
@@ -118,6 +122,7 @@ private:
     bool isHeadless;
     bool initialized;
     bool framebufferResized;
+    bool vsync_enabled;
     uint32_t graphicsQueueFamilyIndex;
     uint32_t presentQueueFamilyIndex;
     VkExtent2D swapChainExtent;
@@ -151,6 +156,9 @@ private:
     TextureResource defaultTexture;
     std::map<std::string, TextureResource> textures;
     ImGuiOverlay* overlay_;
+    Frustum frustum;
+    bool hasFrustum;
+    RenderStats renderStats;
 
     // Mesh buffer cache
     struct MeshBuffer {
@@ -178,6 +186,7 @@ private:
     void cleanupSwapChain();
     bool recreateSwapChain();
     void ensureMeshBuffers(scenegraph::GeometryNode* geomNode);
+    bool isSphereVisible(const scenegraph::GeometryNode* geomNode, const glm::mat4& model) const;
     void recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageIndex, scenegraph::Node* rootNode, Camera* camera);
     void recordNodeDraw(VkCommandBuffer cmd, scenegraph::Node* node, const void* parentMatrix, VkDescriptorSet currentDescriptorSet, VkDescriptorSet& boundDescriptorSet);
 };

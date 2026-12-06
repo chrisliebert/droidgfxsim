@@ -3,6 +3,7 @@ apply plugin: 'com.android.application'
 android {
     namespace 'com.android.glappjni'
     compileSdkVersion 34
+    ndkVersion '26.1.10909125'
 
     defaultConfig {
         applicationId 'com.android.glappjni'
