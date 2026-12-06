@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>DroidGfxSim — C++20 3D Graphics &amp; Physics Simulation</title>
     <style>
       * {
@@ -168,6 +168,88 @@
         color: #c9d1d9;
         font-family: monospace;
       }
+
+      /* ---- Mobile / small screens ---- */
+      header { flex-wrap: wrap; gap: 8px; }
+      footer { flex-wrap: wrap; gap: 8px; }
+      .instructions { flex-wrap: wrap; }
+      canvas.emscripten { touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+      @media (max-width: 600px) {
+        header { padding: 12px 16px; }
+        main { padding: 12px; }
+        footer { padding: 12px 16px; }
+      }
+
+      /* ---- Native fullscreen of the viewport container ---- */
+      .viewport-container:fullscreen {
+        width: 100%; height: 100%; max-width: none; aspect-ratio: auto; border-radius: 0; border: 0;
+      }
+      .viewport-container:-webkit-full-screen {
+        width: 100%; height: 100%; max-width: none; aspect-ratio: auto; border-radius: 0; border: 0;
+      }
+
+      /* ---- Pseudo-fullscreen fallback (iPhone Safari has no Element.requestFullscreen) ---- */
+      html.pseudo-fs-lock, html.pseudo-fs-lock body {
+        overflow: hidden;
+        overscroll-behavior: none;
+        height: 100%;
+      }
+      .viewport-container.pseudo-fullscreen {
+        position: fixed;
+        top: 0; left: 0; right: 0; bottom: 0;
+        width: 100vw; height: 100vh;
+        width: 100dvw; height: 100dvh;
+        max-width: none; max-height: none;
+        aspect-ratio: auto;
+        border: 0; border-radius: 0; box-shadow: none;
+        z-index: 2147483000;
+      }
+      button.fs-exit {
+        position: absolute;
+        top: calc(env(safe-area-inset-top, 0px) + 10px);
+        right: calc(env(safe-area-inset-right, 0px) + 10px);
+        z-index: 30;
+        background: rgba(13, 17, 23, 0.78);
+        color: #ffffff;
+        border: 1px solid rgba(255, 255, 255, 0.45);
+        border-radius: 8px;
+        padding: 8px 14px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+      }
+      button.fs-exit[hidden] { display: none; }
+
+      /* ---- Error / diagnostics UI ---- */
+      #status.error { color: #ff7b72; font-weight: 600; text-align: center; padding: 0 16px; max-width: 100%; word-break: break-word; }
+      #status-sub { font-size: 12px; color: #8b949e; text-align: center; padding: 0 16px; max-width: 100%; word-break: break-word; }
+      #error-box {
+        max-width: calc(100% - 24px); max-height: 45%; overflow: auto; margin: 0 12px;
+        background: #010409; border: 1px solid #f85149; border-radius: 6px; padding: 8px;
+        font: 11px/1.35 ui-monospace, Menlo, Consolas, monospace; color: #ffa198;
+        white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text;
+      }
+      #error-box[hidden] { display: none; }
+      #toast {
+        position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 25;
+        background: rgba(110, 24, 24, 0.92); color: #fff; border-radius: 6px; padding: 6px 10px;
+        font-size: 12px; word-break: break-word;
+      }
+      #toast[hidden] { display: none; }
+      #diag-panel {
+        position: fixed; left: 0; right: 0; bottom: 0; max-height: 70%; z-index: 2147483600;
+        background: #010409; border-top: 2px solid #58a6ff; display: flex; flex-direction: column;
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+      }
+      #diag-panel[hidden] { display: none; }
+      #diag-bar { display: flex; gap: 8px; padding: 8px 12px; border-bottom: 1px solid #30363d; align-items: center; }
+      #diag-bar strong { flex: 1; color: #58a6ff; font-size: 13px; }
+      #diag-text {
+        overflow: auto; padding: 8px 12px; margin: 0; flex: 1;
+        font: 11px/1.35 ui-monospace, Menlo, Consolas, monospace; color: #c9d1d9;
+        white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text;
+      }
     </style>
   </head>
   <body>
@@ -177,7 +259,8 @@
         <span class="badge">WebAssembly / WebGL2</span>
       </div>
       <div class="controls-bar">
-        <button class="btn" id="btn-fullscreen" onclick="toggleFullscreen()">Fullscreen</button>
+        <button class="btn" id="btn-diag" type="button" onclick="toggleDiagnostics()">Diagnostics</button>
+        <button class="btn" id="btn-fullscreen" type="button" onclick="toggleFullscreen()">Fullscreen</button>
       </div>
     </header>
 
@@ -186,10 +269,14 @@
         <div class="overlay-status" id="overlay">
           <div class="spinner" id="spinner"></div>
           <div id="status">Downloading simulation assets...</div>
-          <div class="progress-bar-container">
+          <div id="status-sub"></div>
+          <div class="progress-bar-container" id="progress-container">
             <div class="progress-bar" id="progress"></div>
           </div>
+          <pre id="error-box" hidden></pre>
         </div>
+        <div id="toast" hidden></div>
+        <button class="fs-exit" id="btn-fs-exit" type="button" hidden onclick="toggleFullscreen()">&#10005; Exit fullscreen</button>
         <canvas class="emscripten" id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
       </div>
     </main>
@@ -204,46 +291,366 @@
       <div>Powered by C++20, Bullet Physics &amp; WebGL 2.0</div>
     </footer>
 
-    <script type="text/javascript">
-      var statusElement = document.getElementById('status');
+    <div id="diag-panel" hidden>
+      <div id="diag-bar">
+        <strong>Diagnostics</strong>
+        <button class="btn" type="button" onclick="copyDiagnostics()">Copy</button>
+        <button class="btn" type="button" onclick="toggleDiagnostics()">Close</button>
+      </div>
+      <pre id="diag-text"></pre>
+    </div>
+
+    <script type="text/javascript">      var statusElement = document.getElementById('status');
+      var statusSubElement = document.getElementById('status-sub');
       var progressElement = document.getElementById('progress');
+      var progressContainer = document.getElementById('progress-container');
       var spinnerElement = document.getElementById('spinner');
       var overlayElement = document.getElementById('overlay');
       var canvasElement = document.getElementById('canvas');
+      var viewportElement = document.getElementById('viewport');
+      var errorBox = document.getElementById('error-box');
+      var toastElement = document.getElementById('toast');
+      var diagPanel = document.getElementById('diag-panel');
+      var diagText = document.getElementById('diag-text');
+      var fsButton = document.getElementById('btn-fullscreen');
+      var fsExitButton = document.getElementById('btn-fs-exit');
+      var diagButton = document.getElementById('btn-diag');
+
+      /* ------------------------------------------------------------------
+       * Diagnostics: everything the page learns about startup, WebGL and
+       * errors is collected here and shown on the page (Diagnostics button
+       * or the error overlay), so a phone with no dev tools can report it.
+       * ------------------------------------------------------------------ */
+      var diag = {
+        t0: performance.now(),
+        lines: [],
+        draws: 0,
+        firstDraw: 0,
+        ready: false,
+        fatal: false,
+        started: false,
+        ctxInfo: '',
+        glErrors: [],
+        pixels: [],
+        pseudoFs: false
+      };
+      window.droidDiag = diag;
+
+      function elapsed() { return ((performance.now() - diag.t0) / 1000).toFixed(1); }
+
+      function dlog(kind, text) {
+        diag.lines.push('[' + elapsed() + 's] ' + kind + ': ' + String(text));
+        if (diag.lines.length > 300) diag.lines.splice(0, diag.lines.length - 300);
+        if (!diagPanel.hidden) renderDiagnostics();
+      }
+
+      function diagnosticsReport() {
+        var out = [];
+        var c = canvasElement;
+        out.push('DroidGfxSim web diagnostics (' + new Date().toISOString() + ')');
+        out.push('UA: ' + navigator.userAgent);
+        out.push('DPR: ' + (window.devicePixelRatio || 1) + '  screen: ' + screen.width + 'x' + screen.height +
+                 '  viewport: ' + window.innerWidth + 'x' + window.innerHeight);
+        out.push('canvas: ' + c.width + 'x' + c.height + ' (css ' + c.clientWidth + 'x' + c.clientHeight + ')');
+        out.push('WebGL2 API present: ' + (typeof window.WebGL2RenderingContext !== 'undefined'));
+        out.push('GL: ' + (diag.ctxInfo || 'no context created yet'));
+        var heap = (typeof HEAP8 !== 'undefined' && HEAP8) ? HEAP8.length : (Module.HEAP8 ? Module.HEAP8.length : 0);
+        out.push('wasm heap: ' + (heap ? (heap / 1048576).toFixed(0) + ' MB' : 'n/a') +
+                 '  deviceMemory: ' + (navigator.deviceMemory || 'n/a') +
+                 '  cores: ' + (navigator.hardwareConcurrency || 'n/a'));
+        out.push('draw calls: ' + diag.draws + '  first draw: ' + (diag.firstDraw ? ((diag.firstDraw - diag.t0) / 1000).toFixed(1) + 's' : 'never') +
+                 '  first frame shown: ' + diag.ready);
+        out.push('GL errors seen: ' + (diag.glErrors.length ? diag.glErrors.join(', ') : 'none'));
+        out.push('pixel samples: ' + (diag.pixels.length ? diag.pixels.join(' | ') : 'none yet'));
+        out.push('fullscreen: native API=' + !!fullscreenRequestFn(viewportElement) + ' enabled=' + document.fullscreenEnabled +
+                 '/' + document.webkitFullscreenEnabled + ' pseudo=' + diag.pseudoFs);
+        out.push('--- log ---');
+        return out.join('\n') + '\n' + diag.lines.join('\n');
+      }
+
+      function renderDiagnostics() { diagText.textContent = diagnosticsReport(); }
+
+      function toggleDiagnostics() {
+        diagPanel.hidden = !diagPanel.hidden;
+        if (!diagPanel.hidden) { renderDiagnostics(); diagText.scrollTop = diagText.scrollHeight; }
+      }
+
+      function copyDiagnostics() {
+        var text = diagnosticsReport();
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function() { dlog('INFO', 'diagnostics copied'); },
+              function() { selectDiagText(); });
+            return;
+          }
+        } catch (e) { /* fall through */ }
+        selectDiagText();
+      }
+      function selectDiagText() {
+        try {
+          var range = document.createRange(); range.selectNodeContents(diagText);
+          var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+        } catch (e) { /* ignore */ }
+      }
+
+      function lastLinesText(n) { return diag.lines.slice(-n).join('\n'); }
+
+      /* A fatal problem: block the canvas with the message instead of leaving a silent black canvas. */
+      function showFatal(title, detail) {
+        diag.fatal = true;
+        dlog('FATAL', title + (detail ? ' - ' + detail : ''));
+        if (diag.statusTimer) { clearInterval(diag.statusTimer); diag.statusTimer = 0; }
+        overlayElement.classList.remove('hidden');
+        spinnerElement.style.display = 'none';
+        progressContainer.style.display = 'none';
+        statusElement.className = 'error';
+        statusElement.textContent = title;
+        statusSubElement.textContent = 'Tap the Diagnostics button above for details and send them along.';
+        errorBox.hidden = false;
+        errorBox.textContent = (detail ? detail + '\n\n' : '') + lastLinesText(12);
+        Module.setStatus = function(text) { if (text) dlog('STATUS', text); };
+      }
+
+      /* A non-fatal problem after the simulation is already drawing: do not cover it, just flag it. */
+      function showToast(text) {
+        dlog('WARN', text);
+        toastElement.textContent = '\u26A0 ' + text + ' (see Diagnostics)';
+        toastElement.hidden = false;
+        clearTimeout(showToast.timer);
+        showToast.timer = setTimeout(function() { toastElement.hidden = true; }, 8000);
+      }
+
+      function reportProblem(title, detail) {
+        if (diag.ready) showToast(title + ': ' + detail); else showFatal(title, detail);
+      }
+
+      function markReady() {
+        if (diag.ready || diag.fatal) return;
+        diag.ready = true;
+        if (diag.statusTimer) { clearInterval(diag.statusTimer); diag.statusTimer = 0; }
+        dlog('INFO', 'first frame presented after ' + elapsed() + 's');
+        overlayElement.classList.add('hidden');
+      }
+
+      /* ------------------------------------------------------------------
+       * WebGL hooks (light-weight): count draws, notice the first one,
+       * log shader/link/FBO failures and WebGL errors, sample pixels.
+       * ------------------------------------------------------------------ */
+      (function installGlHooks() {
+        function wrap(proto, name, fn) {
+          var orig = proto[name];
+          if (typeof orig !== 'function') return;
+          proto[name] = function() { return fn.call(this, orig, arguments); };
+        }
+        function recordError(gl, where) {
+          var e = gl.getError();
+          while (e && diag.glErrors.length < 20) {
+            var label = 'GL error 0x' + e.toString(16) + ' after ' + where + ' (draw #' + diag.draws + ')';
+            diag.glErrors.push('0x' + e.toString(16));
+            dlog('GL', label);
+            e = gl.getError();
+          }
+        }
+        function samplePixels(gl, tag) {
+          try {
+            if (gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) || !gl.drawingBufferWidth) return;
+            var w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(4), res = [];
+            var pts = [[0.5, 0.5], [0.15, 0.15], [0.85, 0.85], [0.5, 0.9]];
+            for (var i = 0; i < pts.length; i++) {
+              gl.readPixels(Math.floor(w * pts[i][0]), Math.floor(h * pts[i][1]), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+              res.push(px[0] + ',' + px[1] + ',' + px[2] + ',' + px[3]);
+            }
+            diag.pixels.push(tag + ': ' + res.join(' '));
+            dlog('PIXELS', tag + ' RGBA samples ' + res.join(' '));
+          } catch (e) { dlog('PIXELS', 'sample failed: ' + e); }
+        }
+        function onDraw(orig, args) {
+          if (!diag.firstDraw) {
+            diag.firstDraw = performance.now();
+            dlog('INFO', 'first draw call after ' + elapsed() + 's');
+            requestAnimationFrame(function() { requestAnimationFrame(markReady); });
+          }
+          var r = orig.apply(this, args);
+          diag.draws++;
+          if (diag.draws === 20 || diag.draws === 1500) { samplePixels(this, 'draw#' + diag.draws); }
+          if (diag.draws <= 400 || diag.draws % 600 === 0) { recordError(this, 'draw'); }
+          return r;
+        }
+        [window.WebGL2RenderingContext, window.WebGLRenderingContext].forEach(function(C) {
+          if (!C) return;
+          var P = C.prototype;
+          wrap(P, 'drawElements', onDraw);
+          wrap(P, 'drawArrays', onDraw);
+          wrap(P, 'compileShader', function(orig, args) {
+            var r = orig.apply(this, args);
+            try {
+              if (!this.getShaderParameter(args[0], this.COMPILE_STATUS)) {
+                dlog('GL', 'shader compile FAILED: ' + this.getShaderInfoLog(args[0]));
+              }
+            } catch (e) { /* ignore */ }
+            return r;
+          });
+          wrap(P, 'linkProgram', function(orig, args) {
+            var r = orig.apply(this, args);
+            try {
+              if (!this.getProgramParameter(args[0], this.LINK_STATUS)) {
+                dlog('GL', 'program link FAILED: ' + this.getProgramInfoLog(args[0]));
+              }
+            } catch (e) { /* ignore */ }
+            return r;
+          });
+          wrap(P, 'checkFramebufferStatus', function(orig, args) {
+            var r = orig.apply(this, args);
+            if (r !== this.FRAMEBUFFER_COMPLETE) dlog('GL', 'framebuffer incomplete: 0x' + r.toString(16));
+            return r;
+          });
+        });
+
+        var origGetContext = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function(type) {
+          var ctx = origGetContext.apply(this, arguments);
+          if (this === canvasElement && type && String(type).indexOf('webgl') === 0) {
+            if (!ctx) {
+              showFatal('Could not create a WebGL 2 context', 'getContext("' + type + '") returned null - this browser/device refused WebGL.');
+            } else if (!diag.ctxInfo) {
+              try {
+                var dbg = ctx.getExtension('WEBGL_debug_renderer_info');
+                var attrs = ctx.getContextAttributes() || {};
+                diag.ctxInfo = type + ' | ' + ctx.getParameter(ctx.VERSION) + ' | GLSL ' + ctx.getParameter(ctx.SHADING_LANGUAGE_VERSION) +
+                  ' | ' + (dbg ? ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : ctx.getParameter(ctx.RENDERER)) +
+                  ' | maxTex ' + ctx.getParameter(ctx.MAX_TEXTURE_SIZE) +
+                  ' | aa=' + attrs.antialias + ' alpha=' + attrs.alpha + ' depth=' + attrs.depth;
+                dlog('GL', diag.ctxInfo);
+              } catch (e) { dlog('GL', 'context info failed: ' + e); }
+            }
+          }
+          return ctx;
+        };
+      })();
+
+      if (typeof window.WebGL2RenderingContext === 'undefined') {
+        // Checked again once the page is laid out; shown right away so it cannot be missed.
+        setTimeout(function() {
+          showFatal('WebGL 2 is not available in this browser', 'This simulation needs WebGL 2 (iOS 15+ / current Chrome, Firefox, Edge).');
+        }, 0);
+      }
+
+      /* ------------------------------------------------------------------
+       * Fullscreen: native API when it exists (desktop, iPad), otherwise a
+       * CSS "pseudo-fullscreen" (iPhone Safari has no Element.requestFullscreen).
+       * ------------------------------------------------------------------ */
+      function fullscreenRequestFn(el) {
+        return el.requestFullscreen || el.webkitRequestFullscreen || el.webkitRequestFullScreen ||
+               el.mozRequestFullScreen || el.msRequestFullscreen || null;
+      }
+      function nativeFullscreenElement() {
+        return document.fullscreenElement || document.webkitFullscreenElement ||
+               document.mozFullScreenElement || document.msFullscreenElement || null;
+      }
+      function nativeExitFullscreen() {
+        var fn = document.exitFullscreen || document.webkitExitFullscreen || document.webkitCancelFullScreen ||
+                 document.mozCancelFullScreen || document.msExitFullscreen;
+        if (fn) { try { var p = fn.call(document); if (p && p.catch) p.catch(function() {}); } catch (e) { /* ignore */ } }
+      }
+
+      function updateFullscreenUi() {
+        var on = diag.pseudoFs || !!nativeFullscreenElement();
+        fsButton.textContent = on ? 'Exit Fullscreen' : 'Fullscreen';
+        fsExitButton.hidden = !on;
+      }
+
+      // Keep the WebGL drawing buffer (and the engine's viewport/projection) matched to the displayed size.
+      // Module.setCanvasSize goes through Emscripten's GLFW layer, which fires the window/framebuffer-size
+      // callbacks, so the camera aspect and glViewport follow. Pixels are CSS pixels (not multiplied by
+      // devicePixelRatio) because the engine maps pointer coordinates in CSS pixels to the window size.
+      function syncCanvasSize() {
+        if (!diag.firstDraw || typeof Module.setCanvasSize !== 'function') return;
+        var r = canvasElement.getBoundingClientRect();
+        var w = Math.round(r.width), h = Math.round(r.height);
+        if (w < 2 || h < 2) return;
+        if (canvasElement.width === w && canvasElement.height === h) return;
+        try {
+          Module.setCanvasSize(w, h);
+          dlog('INFO', 'canvas resized to ' + canvasElement.width + 'x' + canvasElement.height);
+        } catch (e) { dlog('WARN', 'canvas resize failed: ' + e); }
+      }
+      var resizeTimer = 0;
+      function scheduleCanvasSync() {
+        clearTimeout(resizeTimer);
+        // iOS settles its toolbars/viewport a little after the event, so sync again shortly after.
+        requestAnimationFrame(function() { requestAnimationFrame(syncCanvasSize); });
+        resizeTimer = setTimeout(syncCanvasSize, 300);
+      }
+
+      function setPseudoFullscreen(on) {
+        diag.pseudoFs = on;
+        viewportElement.classList.toggle('pseudo-fullscreen', on);
+        document.documentElement.classList.toggle('pseudo-fs-lock', on);
+        if (on) window.scrollTo(0, 0);
+        updateFullscreenUi();
+        scheduleCanvasSync();
+        dlog('INFO', 'pseudo-fullscreen ' + (on ? 'on' : 'off'));
+      }
 
       function toggleFullscreen() {
-        if (!document.fullscreenElement) {
-          canvasElement.requestFullscreen().catch(err => {
-            console.error('Error enabling fullscreen:', err);
-          });
-        } else {
-          document.exitFullscreen();
+        if (nativeFullscreenElement()) { nativeExitFullscreen(); return; }
+        if (diag.pseudoFs) { setPseudoFullscreen(false); return; }
+        var req = fullscreenRequestFn(viewportElement);
+        if (!req || document.fullscreenEnabled === false) { setPseudoFullscreen(true); return; }
+        try {
+          var p = req.call(viewportElement);
+          if (p && typeof p.then === 'function') {
+            p.then(function() { /* fullscreenchange updates the UI */ },
+                   function(err) { dlog('WARN', 'native fullscreen rejected (' + err + '), using pseudo-fullscreen'); setPseudoFullscreen(true); });
+          }
+        } catch (err) {
+          dlog('WARN', 'native fullscreen threw (' + err + '), using pseudo-fullscreen');
+          setPseudoFullscreen(true);
         }
       }
 
+      ['fullscreenchange', 'webkitfullscreenchange', 'mozfullscreenchange', 'MSFullscreenChange'].forEach(function(evt) {
+        document.addEventListener(evt, function() { updateFullscreenUi(); scheduleCanvasSync(); });
+      });
+      window.addEventListener('resize', scheduleCanvasSync);
+      window.addEventListener('orientationchange', scheduleCanvasSync);
+      if (window.visualViewport) window.visualViewport.addEventListener('resize', scheduleCanvasSync);
+      document.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape' && diag.pseudoFs) setPseudoFullscreen(false);
+      });
+
+      /* ------------------------------------------------------------------
+       * Emscripten Module
+       * ------------------------------------------------------------------ */
       var Module = {
         preRun: [],
-        postRun: [
-          function() {
-            setTimeout(function() {
-              overlayElement.classList.add('hidden');
-            }, 300);
-          }
-        ],
+        postRun: [],
+        onAbort: function(what) { showFatal('The simulation engine stopped', String(what)); },
         print: (function() {
           return function(text) {
             if (arguments.length > 1) text = Array.prototype.slice.call(arguments).join(' ');
             console.log(text);
+            dlog('out', text);
           };
         })(),
         printErr: function(text) {
           if (arguments.length > 1) text = Array.prototype.slice.call(arguments).join(' ');
           console.error(text);
+          dlog('err', text);
+          if (!diag.ready && !diag.fatal) {
+            statusSubElement.textContent = String(text).slice(0, 200);
+            if (/failed to (open|create) .*(glfw|window|context)|webgl.*(not supported|unavailable|failed)/i.test(String(text))) {
+              showFatal('The graphics context could not be started', String(text));
+            }
+          }
         },
         canvas: (function() {
-          canvasElement.addEventListener("webglcontextlost", function(e) {
-            alert('WebGL context lost. Please reload the page.');
+          canvasElement.addEventListener('webglcontextcreationfailed', function(e) {
+            showFatal('Could not create a WebGL 2 context', e.statusMessage || 'the browser refused to create one');
+          }, false);
+          canvasElement.addEventListener('webglcontextlost', function(e) {
             e.preventDefault();
+            reportProblem('WebGL context lost', 'reload the page to restart the simulation');
           }, false);
           return canvasElement;
         })(),
@@ -259,27 +666,48 @@
             text = m[1];
             progressElement.style.width = (parseFloat(m[2]) / parseFloat(m[4]) * 100) + '%';
           }
-          statusElement.innerHTML = text;
-          if (!text) {
-            overlayElement.classList.add('hidden');
+          if (text) {
+            statusElement.textContent = text;
+            return;
           }
+          // Emscripten sends '' right before it runs main(). Previously this hid the overlay, which left a
+          // black canvas while the engine decodes textures and builds the scene, and hid any failure.
+          // Keep the overlay up until a frame is really drawn.
+          diag.started = true;
+          progressElement.style.width = '100%';
+          var base = 'Starting simulation (decoding textures, building scene)';
+          statusElement.textContent = base + '...';
+          dlog('INFO', 'assets loaded, starting main()');
+          diag.statusTimer = setInterval(function() {
+            if (diag.ready || diag.fatal) return;
+            var secs = Math.round((performance.now() - diag.t0) / 1000);
+            statusElement.textContent = base + '... ' + secs + 's';
+            if (secs >= 25) {
+              statusSubElement.textContent = 'This is taking longer than expected. Tap Diagnostics above to see what the browser reports.';
+            }
+          }, 1000);
         },
         totalDependencies: 0,
         monitorRunDependencies: function(left) {
           this.totalDependencies = Math.max(this.totalDependencies, left);
-          Module.setStatus(left ? 'Preparing engine (' + (this.totalDependencies-left) + '/' + this.totalDependencies + ')...' : 'Engine Ready');
+          Module.setStatus(left ? 'Preparing engine (' + (this.totalDependencies - left) + '/' + this.totalDependencies + ')...' : 'Engine Ready');
         }
       };
 
       Module.setStatus('Initializing WebAssembly runtime...');
-      window.onerror = function(event) {
-        Module.setStatus('Simulation Exception: ' + event);
-        spinnerElement.style.display = 'none';
-        Module.setStatus = function(text) {
-          if (text) console.error('[post-exception status] ' + text);
-        };
+      window.onerror = function(message, source, line, col, error) {
+        var msg = String(message);
+        if (msg === 'unwind' || msg.indexOf('ResizeObserver') !== -1) return false;
+        var where = source ? ' (' + String(source).split('/').pop() + ':' + line + ')' : '';
+        reportProblem('Simulation error', msg + where + (error && error.stack ? '\n' + error.stack.split('\n').slice(0, 4).join('\n') : ''));
+        return false;
       };
-    </script>
+      window.addEventListener('unhandledrejection', function(e) {
+        var r = e.reason, text = String(r && r.message ? r.message : r);
+        reportProblem(/fetch|network/i.test(text) ? 'Could not download the simulation files' : 'Unhandled promise rejection', text);
+      });
+      dlog('INFO', 'page script ready');
+</script>
     {{{ SCRIPT }}}
   </body>
 </html>
