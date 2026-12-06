@@ -31,6 +31,9 @@ jobs:
           version: 3.1.56
           actions-cache-folder: 'emsdk-cache'
 
+      - name: Set per-build artifact name
+        run: echo "WASM_BASENAME=droidgfxsim-${GITHUB_SHA::8}" >> "$GITHUB_ENV"
+
       - name: Verify Emscripten installation
         run: |
           emcc -v
@@ -45,8 +48,8 @@ jobs:
         run: |
           ls -la dist/
           test -f dist/index.html
-          test -f dist/droidgfxsim.wasm
-          test -f dist/droidgfxsim.js
+          test -f "dist/${WASM_BASENAME}.wasm"
+          test -f "dist/${WASM_BASENAME}.js"
 
       - name: Upload GitHub Pages Artifact
         uses: actions/upload-pages-artifact@v3

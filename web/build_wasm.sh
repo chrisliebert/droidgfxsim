@@ -5,6 +5,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+# Base name for the generated artifacts. CI sets WASM_BASENAME=droidgfxsim-<commit> so every deploy has unique
+# file names (see web/CMakeLists.txt); local builds keep the plain "droidgfxsim" name.
+WASM_BASENAME="${WASM_BASENAME:-droidgfxsim}"
+
 BUILD_DIR="${REPO_ROOT}/build-wasm"
 DIST_DIR="${REPO_ROOT}/dist"
 
@@ -12,6 +16,7 @@ echo "=== DroidGfxSim WebAssembly Build Pipeline ==="
 echo "Repo Root:  ${REPO_ROOT}"
 echo "Build Dir:  ${BUILD_DIR}"
 echo "Dist Dir:   ${DIST_DIR}"
+echo "Base name:  ${WASM_BASENAME}"
 
 # Check Emscripten environment
 if ! command -v emcmake &> /dev/null; then
@@ -23,7 +28,8 @@ fi
 
 echo "--- Configuring WebAssembly CMake target ---"
 emcmake cmake -S "${REPO_ROOT}/web" -B "${BUILD_DIR}" \
-    -DCMAKE_BUILD_TYPE=Release
+    -DCMAKE_BUILD_TYPE=Release \
+    -DWASM_BASENAME="${WASM_BASENAME}"
 
 echo "--- Building WebAssembly artifacts ---"
 PARALLEL_JOBS=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
@@ -33,12 +39,12 @@ echo "--- Staging web deployment in ${DIST_DIR} ---"
 mkdir -p "${DIST_DIR}"
 
 # Copy generated files to dist/
-cp -f "${BUILD_DIR}/droidgfxsim.html" "${DIST_DIR}/index.html"
-cp -f "${BUILD_DIR}/droidgfxsim.js" "${DIST_DIR}/"
-cp -f "${BUILD_DIR}/droidgfxsim.wasm" "${DIST_DIR}/"
+cp -f "${BUILD_DIR}/${WASM_BASENAME}.html" "${DIST_DIR}/index.html"
+cp -f "${BUILD_DIR}/${WASM_BASENAME}.js" "${DIST_DIR}/"
+cp -f "${BUILD_DIR}/${WASM_BASENAME}.wasm" "${DIST_DIR}/"
 
-if [ -f "${BUILD_DIR}/droidgfxsim.data" ]; then
-    cp -f "${BUILD_DIR}/droidgfxsim.data" "${DIST_DIR}/"
+if [ -f "${BUILD_DIR}/${WASM_BASENAME}.data" ]; then
+    cp -f "${BUILD_DIR}/${WASM_BASENAME}.data" "${DIST_DIR}/"
 fi
 
 echo "=== Build Complete! ==="

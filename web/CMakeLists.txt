@@ -5,6 +5,8 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
 
 project(droidgfxsim_wasm LANGUAGES C CXX VERSION 1.0.0)
 
+set(WASM_BASENAME "droidgfxsim" CACHE STRING "Base name of the generated web artifacts")
+
 # Resolve repository root
 get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
@@ -202,7 +204,10 @@ target_link_options(droidgfxsim PRIVATE
     "--shell-file" "${CMAKE_CURRENT_SOURCE_DIR}/shell.html"
 )
 
+# Base name of the generated .html/.js/.wasm/.data files. The Pages workflow passes a per-build name
+# (droidgfxsim-<commit>) so a browser can never pair a cached .js glue file with a different build's
+# .wasm (Emscripten minifies the import names per build, so a mismatched pair calls the wrong imports).
 set_target_properties(droidgfxsim PROPERTIES
-    OUTPUT_NAME "droidgfxsim"
+    OUTPUT_NAME "${WASM_BASENAME}"
     SUFFIX ".html"
 )
