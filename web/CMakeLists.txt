@@ -196,6 +196,8 @@ target_link_options(droidgfxsim PRIVATE
     "-sALLOW_MEMORY_GROWTH=1"
     "-sNO_EXIT_RUNTIME=1"
     "-sEXPORTED_RUNTIME_METHODS=['ccall','cwrap']"
+    # Keep wasm function names so browser stack traces (e.g. from the in-page Diagnostics panel) are readable.
+    "--profiling-funcs"
     "--preload-file" "${ASSETS_DIR}@/assets"
     "--shell-file" "${CMAKE_CURRENT_SOURCE_DIR}/shell.html"
 )
