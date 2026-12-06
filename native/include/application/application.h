@@ -89,6 +89,7 @@ public:
 	int getDebugMode() const;
 
 	bool loadScenePreset(int preset_index);
+	void reloadImages();
 	int getRigidBodyCount() const;
 	int getFloorTunnelingCount() const;
 };

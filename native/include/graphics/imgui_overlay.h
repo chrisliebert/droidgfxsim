@@ -49,6 +49,10 @@ struct SimulationControls {
     bool hot_reload_requested = false;
     bool vsync_enabled = true;
     bool vsync_changed = false;
+    bool vulkan_supported = false;
+    bool vulkan_backend_active = false;
+    bool backend_switch_requested = false;
+    bool requested_vulkan_backend = false;
 };
 
 class ImGuiOverlay {

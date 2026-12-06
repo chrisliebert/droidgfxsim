@@ -314,6 +314,27 @@ void ImGuiOverlay::renderHUD(const TelemetryData& data) {
                 controls.vsync_changed = true;
             }
 
+            ImGui::TextUnformatted("Graphics Backend");
+            if (ImGui::RadioButton("OpenGL", !controls.vulkan_backend_active)) {
+                if (controls.vulkan_backend_active) {
+                    controls.requested_vulkan_backend = false;
+                    controls.backend_switch_requested = true;
+                }
+            }
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!controls.vulkan_supported);
+            if (ImGui::RadioButton("Vulkan", controls.vulkan_backend_active)) {
+                if (controls.vulkan_supported && !controls.vulkan_backend_active) {
+                    controls.requested_vulkan_backend = true;
+                    controls.backend_switch_requested = true;
+                }
+            }
+            ImGui::EndDisabled();
+            if (!controls.vulkan_supported) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("(unavailable)");
+            }
+
             char overlay[64];
             std::snprintf(overlay, sizeof(overlay), "avg %.1fms (%.1f - %.1f)", avg_frame_time, min_frame_time, max_frame_time);
             ImGui::PlotLines("##FrameTime", frame_time_history, static_cast<int>(FRAME_HISTORY_SIZE),

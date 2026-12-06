@@ -40,6 +40,21 @@ bool detachAndDestroyTransformNode(scenegraph::Node* parent, const std::string& 
 	return false;
 }
 
+void collectMaterialTextures(scenegraph::Node* node,
+                             std::map<std::string, Image*>& images,
+                             AssetManager* asset_manager) {
+	if (!node) return;
+	if (auto* mat = dynamic_cast<scenegraph::MaterialNode*>(node)) {
+		if (!mat->diffuse_texture.empty() && images.find(mat->diffuse_texture) == images.end()) {
+			Image* img = new Image(mat->diffuse_texture.c_str(), asset_manager);
+			images.insert(std::make_pair(mat->diffuse_texture, img));
+		}
+	}
+	for (scenegraph::Node* child : node->children) {
+		collectMaterialTextures(child, images, asset_manager);
+	}
+}
+
 float unitRand() {
 	return static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
 }
@@ -760,6 +775,11 @@ bool Application::loadScenePreset(int preset_index) {
 		}
 	}
 	return result;
+}
+
+void Application::reloadImages() {
+	if (!scenegraph_root || !asset_manager) return;
+	collectMaterialTextures(scenegraph_root, images, asset_manager);
 }
 
 int Application::getRigidBodyCount() const {

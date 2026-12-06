@@ -143,6 +143,17 @@
 | T125 | L2 | orchestrator | native/include/graphics/imgui_overlay.h, native/src/graphics/imgui_overlay.cc, native/include/graphics/vulkan_renderer.h, native/src/graphics/vulkan_renderer.cc, native/src/main.cc | merged | `cmake --build build --config Release` | Unified default VSync ON across OpenGL (`glfwSwapInterval(1)`) and Vulkan (`VK_PRESENT_MODE_FIFO_KHR`), added `VSync (Cap FPS)` checkbox in `ImGuiOverlay` (`SimulationControls::vsync_enabled`/`vsync_changed`), and implemented `VulkanRenderer::setVSync(bool)` (`VK_PRESENT_MODE_IMMEDIATE_KHR`/`MAILBOX` fallback when OFF + swapchain recreate) + live `glfwSwapInterval` toggle |
 | T126 | L4 | orchestrator | tests/test_vulkan.cc | merged | `cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure` | Added `VulkanRenderer::isVSyncEnabled()` default-ON and `setVSync()` toggle assertions in `tests/test_vulkan.cc`; Release build, CTest `2/2`, and `--headless` / `--vulkan --headless` passed |
 | T127 | L5 | orchestrator | BACKLOG.md | merged | `git diff --check ; ctest --test-dir build -C Release --output-on-failure` | Recorded `T125`–`T127` in `BACKLOG.md` and ran final post-edit `git diff --check` and Release CTest verification |
+| T128 | L3 | orchestrator | native/include/physics/simulation.h, native/src/physics/simulation.cc | merged | `cmake --build build --config Release` | Replaced hard-coded `64`-body fallback checks with configurable `Simulation::gpu_body_threshold` (`setGpuBodyThreshold`/`getGpuBodyThreshold`, defaulting to `kGpuPhysicsConservativeBodyFallbackThreshold = 64`), invalidated `failedWorldMatches` when threshold changes, and cleared cached failure on threshold updates |
+| T129 | L2 | orchestrator | native/src/main.cc | merged | `cmake --build build --config Release ; .\build\bin\Release\desktop_app.exe --gpu-physics --headless` | Added `GPU Body Limit` slider (`16`–`1024`) to `Cascade Simulation` HUD, persisted threshold across scene preset changes/resets via `desired_gpu_body_threshold`, and updated fallback status text to show the active body limit |
+| T130 | L4 | orchestrator | tests/test_physics.cc, BACKLOG.md | merged | `git diff --check ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure` | Added `Test 12` assertions verifying `getGpuBodyThreshold()` default `64`, clamping, and 64-body GPU reactivation when threshold is raised to `128`; Release build, CTest `2/2`, `--gpu-physics --headless`, and `git diff --check` passed |
+| T131 | L2 | orchestrator | native/src/main.cc, BACKLOG.md | merged | `git diff --check ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure` | Clamped `frame_time` to `[0.0, 0.25]` s and replaced the UI-less OpenGL `glfwSwapBuffers()` inside `MAX_SEQUENTIAL_UPDATE_COUNT` catch-up with `accumulator = std::fmod(accumulator, dt); break;` so every presented frame renders the Dear ImGui HUD alongside the 3D scene; Release build and CTest `2/2` passed |
+| T132 | L2 | orchestrator | native/src/main.cc, BACKLOG.md | merged | `clang++ -fsyntax-only -std=c++20 -D__EMSCRIPTEN__=1 ... ; git diff --check ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure` | Extracted `MainLoopState` + `stepAndRenderFrame()` in `main.cc` and wired `emscripten_set_main_loop_arg()` under `#if defined(__EMSCRIPTEN__)` so WebAssembly yields to browser `requestAnimationFrame` instead of hanging in a synchronous `while` loop; Emscripten C++20 syntax check, Release build, and CTest `2/2` passed |
+| T133 | L2 | agent-L2-1 | native/include/graphics/imgui_overlay.h, native/src/graphics/imgui_overlay.cc | merged | `cmake --build build --config Release -- /m:1` | Added `vulkan_supported`, `vulkan_backend_active`, `backend_switch_requested`, and `requested_vulkan_backend` to `SimulationControls`, and rendered `OpenGL` / `Vulkan` radio buttons (with disabled state when Vulkan is unavailable) under `Telemetry & Profiling` in `ImGuiOverlay::renderHUD` |
+| T134 | L2 | agent-L2-2 | native/src/main.cc | merged | `cmake --build build --config Release -- /m:1 ; .\build\bin\Release\desktop_app.exe --headless ; .\build\bin\Release\desktop_app.exe --vulkan --headless` | Added `g_vulkan_supported`, `syncOverlayBackendState()`, and runtime `switchRenderBackend(MainLoopState&, bool)` invoked post-render so switching OpenGL/Vulkan cleanly tears down the active window/overlay/renderer, recreates the target GLFW window (`GLFW_NO_API` vs OpenGL), preserves `SimulationControls` + VSync state, and falls back to OpenGL if Vulkan init fails |
+| T135 | L5 | orchestrator | BACKLOG.md | merged | `git diff --check ; cmake --build build --config Release -- /m:1 ; ctest --test-dir build -C Release --output-on-failure` | Recorded `T133`–`T135` on task board; verified `git diff --check`, Emscripten C++20 syntax checks (`imgui_overlay.cc`, `main.cc`), Release build, CTest `2/2` (`unit_tests`, `bullet_opencl_gpu_test`), and `--headless` / `--vulkan --headless` smoke tests |
+| T136 | L3 | agent-L3-1 | native/include/application/application.h, native/src/application/application.cc | merged | `cmake --build build --config Release --target droidgfxsim_core -- /m:1` | Added `Application::reloadImages()` using `collectMaterialTextures()` on `scenegraph_root` so CPU `Image*` textures can be repopulated from the active scene after an earlier renderer consumed and cleared `Application::images` |
+| T137 | L2 | agent-L2-1 | native/src/main.cc | merged | `cmake --build build --config Release -- /m:1 ; .\build\bin\Release\desktop_app.exe --headless ; .\build\bin\Release\desktop_app.exe --vulkan --headless` | Called `application->reloadImages()` inside `switchRenderBackend()` whenever `application->images.empty()` before `VulkanRenderer::loadTextures()` and `GL2SceneGraphRenderer`/`GL3SceneGraphRenderer` construction (including OpenGL fallback) |
+| T138 | L5 | orchestrator | BACKLOG.md | merged | `git diff --check ; cmake --build build --config Release -- /m:1 ; ctest --test-dir build -C Release --output-on-failure` | Recorded `T136`–`T138` on task board; verified `git diff --check`, Emscripten C++20 syntax checks (`application.cc`, `main.cc`), Release build, CTest `2/2` (`unit_tests`, `bullet_opencl_gpu_test`), and `--headless` / `--vulkan --headless` smoke tests |
 
 ---
 
@@ -1324,6 +1335,44 @@ Demonstrating both **Android NDK** and **iOS native C++20** in a single engine p
   2. Added `vsync_enabled`/`vsync_changed` to `SimulationControls` (`VSync (Cap FPS)` checkbox in `Telemetry & Profiling`), wiring OpenGL to `glfwSwapInterval(controls.vsync_enabled ? 1 : 0)` and Vulkan to `VulkanRenderer::setVSync(bool)` (selecting `VK_PRESENT_MODE_IMMEDIATE_KHR` -> `VK_PRESENT_MODE_MAILBOX_KHR` -> `VK_PRESENT_MODE_FIFO_KHR` when disabled and flagging swapchain recreation).
   3. Added default-ON & toggle checks in `tests/test_vulkan.cc` and updated `BACKLOG.md`.
 - **Verification Command:** `git diff --check ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure`
+
+---
+
+### T128–T130: Configurable GPU Physics Body Limit in HUD & `Simulation` (Lanes L2, L3, L4, L5)
+- **Objective:** Make the 64-body CPU fallback threshold user-configurable via the HUD (`16`–`1024`) while preserving `64` (`kGpuPhysicsConservativeBodyFallbackThreshold`) as default.
+- **Files Owned:**
+  - `native/include/physics/simulation.h`
+  - `native/src/physics/simulation.cc`
+  - `native/src/main.cc`
+  - `tests/test_physics.cc`
+  - `BACKLOG.md`
+- **Implementation Details:**
+  1. Added `Simulation::setGpuBodyThreshold(int)` / `getGpuBodyThreshold()` and passed the configured limit through `prepareBulletPipeline`, `stepBulletPipeline`, `supportsWorld`, `step`, `isGPUPhysicsActive`, and `failedWorldMatches`.
+  2. Added `GPU Body Limit` (`16`–`1024`) slider to `Cascade Simulation` in `main.cc`, preserved it across preset switches/resets, and updated the HUD fallback status text to display the configured threshold.
+  3. Added `Test 12` unit assertions in `tests/test_physics.cc` and recorded `T128`–`T130` in `BACKLOG.md`.
+- **Verification Command:** `git diff --check ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure`
+
+---
+
+### T131: Fix HUD Disappearing on Physics Catch-Up Frames (`main.cc`, Lane L2)
+- **Objective:** Prevent the Dear ImGui HUD from disappearing during OpenCL pipeline rebuilds or heavy GPU physics steps when `accumulator` exceeds `MAX_SEQUENTIAL_UPDATE_COUNT * dt`.
+- **Files Owned:**
+  - `native/src/main.cc`
+  - `BACKLOG.md`
+- **Implementation Details:**
+  1. Clamped `frame_time` to `[0.0, 0.25]` seconds in `main()` and exited the `while (accumulator >= dt)` loop via `accumulator = std::fmod(accumulator, dt); break;` at `MAX_SEQUENTIAL_UPDATE_COUNT`, removing the OpenGL catch-up `glfwSwapBuffers()` path that skipped `renderImGuiWidgets()`.
+- **Verification Command:** `git diff --check ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure`
+
+---
+
+### T132: Emscripten `requestAnimationFrame` Main Loop Integration (`main.cc`, Lane L2)
+- **Objective:** Ensure the WebAssembly/GitHub Pages build runs non-blocking in the browser with the latest engine code and `app/src/main/assets` upon merge to `main`/`master`.
+- **Files Owned:**
+  - `native/src/main.cc`
+  - `BACKLOG.md`
+- **Implementation Details:**
+  1. Included `<emscripten.h>` and extracted `MainLoopState` + `stepAndRenderFrame()` in `main.cc`, driving it via `emscripten_set_main_loop_arg()` + `emscripten_cancel_main_loop()` under `#if defined(__EMSCRIPTEN__)` and avoiding desktop `GLFW_OPENGL_CORE_PROFILE` hint under WebGL 2.0.
+- **Verification Command:** `clang++ -fsyntax-only -std=c++20 -D__EMSCRIPTEN__=1 ... ; git diff --check ; cmake --build build --config Release ; ctest --test-dir build -C Release --output-on-failure`
 
 ---
 

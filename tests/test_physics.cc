@@ -1271,6 +1271,37 @@ int runPhysicsTests() {
             }
             {
                 PhysicsTestSimulation sim;
+                ASSERT_TRUE(sim.getGpuBodyThreshold() ==
+                        kGpuPhysicsConservativeBodyFallbackThreshold);
+                sim.setGpuBodyThreshold(0);
+                ASSERT_TRUE(sim.getGpuBodyThreshold() == 1);
+                sim.setGpuBodyThreshold(64);
+                ASSERT_TRUE(sim.getGpuBodyThreshold() == 64);
+
+                sim.setPhysicsBackend(true);
+                std::vector<scenegraph::TransformNode> nodes(64);
+                for (int i = 0; i < 64; ++i) {
+                    scenegraph::TransformNode& node = nodes[i];
+                    node.name = "GpuThresholdBody" + std::to_string(i);
+                    const int column = i % 8;
+                    const int row = i / 8;
+                    node.matrix = glm::translate(glm::mat4(1.0f),
+                            glm::vec3((column - 3.5f) * 1.1f,
+                                    10.0f, (row - 3.5f) * 1.1f));
+                    sim.addPhysicsSphereNode(&node, 1.0f, 0.5f);
+                }
+                sim.step();
+                ASSERT_FALSE(sim.isGPUPhysicsActive());
+
+#ifdef DROIDGFXSIM_HAS_PATCHED_BULLET3_OPENCL
+                sim.setGpuBodyThreshold(128);
+                ASSERT_TRUE(sim.getGpuBodyThreshold() == 128);
+                sim.step();
+                ASSERT_TRUE(sim.isGPUPhysicsActive());
+#endif
+            }
+            {
+                PhysicsTestSimulation sim;
                 sim.setPhysicsBackend(true);
                 scenegraph::TransformNode terrain_node;
                 terrain_node.name = "GpuTerrain";

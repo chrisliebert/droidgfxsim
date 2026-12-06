@@ -49,6 +49,7 @@ protected:
 	std::vector<PhysicsNode*> allocated_physics_nodes;
 	PhysicsBackend selected_backend;
 	bool gpu_available;
+	int gpu_body_threshold;
 	GpuPhysicsBackend* gpu_backend;
 
     void addPhysicsNode(TransformNode* trans_node, btCollisionShape* collision_shape, float mass, float offset_x, float offset_y, float offset_z);
@@ -84,6 +85,8 @@ public:
 	void setPhysicsBackend(bool use_gpu) noexcept;
 	bool isGPUPhysicsAvailable() const noexcept;
 	bool isGPUPhysicsActive() const noexcept;
+	void setGpuBodyThreshold(int threshold) noexcept;
+	int getGpuBodyThreshold() const noexcept;
 	void step();
 };
 
