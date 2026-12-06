@@ -23,6 +23,7 @@
 #include "physics/raycast_picker.h"
 #include "physics/projectile_spawner.h"
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #if defined(DROIDGFXSIM_HAS_VULKAN) && defined(__has_include)
 #if __has_include("graphics/vulkan_renderer.h")
@@ -48,6 +49,44 @@ static bool desired_gpu_physics = false;
 static int desired_gpu_body_threshold = kGpuPhysicsConservativeBodyFallbackThreshold;
 ImGuiOverlay imgui_overlay;
 ParticleSystem particle_system;
+
+// Whether the ImGui panels are drawn. Toggled from the web page ("Hide UI" button) via the exported
+// droidgfx_set_ui_visible() so a phone can get the panels out of the way of the 3D view.
+static bool g_ui_visible = true;
+
+#if defined(__EMSCRIPTEN__)
+extern "C" {
+EMSCRIPTEN_KEEPALIVE void droidgfx_set_ui_visible(int visible) { g_ui_visible = visible != 0; }
+EMSCRIPTEN_KEEPALIVE int droidgfx_get_ui_visible() { return g_ui_visible ? 1 : 0; }
+}
+#endif
+
+// True when (x, y) lies over a visible ImGui window (including a collapsed window's title bar). Unlike
+// ImGuiIO::WantCaptureMouse this is exact at the moment of a press: touch screens have no hover, so the
+// flag is stale when the finger lands and the first touch would otherwise also rotate the camera.
+static bool imguiWindowAt(float x, float y) {
+	ImGuiContext* g = ImGui::GetCurrentContext();
+	if (!g) {
+		return false;
+	}
+	for (int i = g->Windows.Size - 1; i >= 0; --i) {
+		const ImGuiWindow* w = g->Windows[i];
+		if (!w->WasActive || w->Hidden || (w->Flags & ImGuiWindowFlags_NoMouseInputs)) {
+			continue;
+		}
+		if (w->Rect().Contains(ImVec2(x, y))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool uiCapturesMouse() {
+	if (headless || !g_ui_visible || !ImGui::GetCurrentContext()) {
+		return false;
+	}
+	return ImGui::GetIO().WantCaptureMouse;
+}
 #if defined(DROIDGFXSIM_ENABLE_VULKAN)
 static VulkanRenderer* g_vk_renderer = nullptr;
 #endif
@@ -102,8 +141,16 @@ static void syncVulkanSceneResources() {
 
 void clickFunc(GLFWwindow* window, int button, int action, int mods) {
 	(void) mods;
-	if (!headless && ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse) {
-		return;
+	if (!headless && g_ui_visible && ImGui::GetCurrentContext()) {
+		// GLFW calls this before the ImGui backend queues the button event. Queue the pointer position first so
+		// ImGui sees "move, then press" in that order. Without it a touch tap (which has no preceding hover or
+		// mouse-move) is delivered at the previous position and every ImGui control ignores it.
+		double px = 0.0, py = 0.0;
+		glfwGetCursorPos(window, &px, &py);
+		ImGui::GetIO().AddMousePosEvent(static_cast<float>(px), static_cast<float>(py));
+		if (action == GLFW_PRESS && (uiCapturesMouse() || imguiWindowAt(static_cast<float>(px), static_cast<float>(py)))) {
+			return;
+		}
 	}
 
 	if (button == GLFW_MOUSE_BUTTON_RIGHT || (button == GLFW_MOUSE_BUTTON_LEFT && (mods & GLFW_MOD_ALT))) {
@@ -232,7 +279,7 @@ void keyboardFunc(GLFWwindow* window, int key, int scancode, int action, int mod
 
 void motionFunc(GLFWwindow* window, double mouse_x, double mouse_y) {
 	(void) window;
-	if (!headless && ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse) {
+	if (uiCapturesMouse()) {
 		return;
 	}
 
@@ -337,7 +384,7 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 	reset_vk_cache = false;
 	switch_backend_requested = false;
 	switch_to_vulkan = using_vulkan;
-	if (headless || !application || !imgui_overlay.isInitialized()) {
+	if (headless || !application || !imgui_overlay.isInitialized() || !g_ui_visible) {
 		return;
 	}
 
@@ -358,13 +405,25 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 
 	// Aerial Cascade Spawner & Telemetry (top-right, rendered first to measure dynamic bottom)
 	const ImGuiIO& io = ImGui::GetIO();
-	const float max_cascade_height = 460.0f;
+	const bool compact = imgui_overlay.compact_layout;
+	const float ui_scale = imgui_overlay.ui_scale;
+	float max_cascade_height = 460.0f;
 	ImGui::SetNextWindowBgAlpha(0.36f);
-	ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, 12.0f), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
-	ImGui::SetNextWindowSizeConstraints(ImVec2(430.0f, 0.0f), ImVec2(540.0f, max_cascade_height));
+	if (compact) {
+		// Phone: stack the windows full-width under the telemetry window; each starts collapsed.
+		const float w = std::max(120.0f, io.DisplaySize.x - 16.0f);
+		const float top = imgui_overlay.hud_bottom + 6.0f;
+		max_cascade_height = std::max(120.0f, io.DisplaySize.y - top - 8.0f);
+		ImGui::SetNextWindowPos(ImVec2(8.0f, top), ImGuiCond_Always);
+		ImGui::SetNextWindowSizeConstraints(ImVec2(w, 0.0f), ImVec2(w, max_cascade_height));
+		ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
+	} else {
+		ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, 12.0f), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+		ImGui::SetNextWindowSizeConstraints(ImVec2(430.0f, 0.0f), ImVec2(540.0f, max_cascade_height));
+	}
 	float cascade_bottom = 12.0f;
 	if (ImGui::Begin("Cascade Simulation", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-		ImGui::PushItemWidth(190.0f);
+		ImGui::PushItemWidth(190.0f * ui_scale);
 		ImGui::Checkbox("Continuous Cascade (C)", &application->cascade_mode_active);
 		ImGui::SliderFloat("Spawn Rate", &application->cascade_spawn_rate, 0.5f, 400.0f, "%.1f obj/s", ImGuiSliderFlags_Logarithmic);
 		ImGui::SliderInt("Pool Limit", &application->max_debris_pool, 20, 1000, "%d objs");
@@ -427,7 +486,7 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 		const float content_bottom = std::min(
 			ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y + ImGui::GetStyle().WindowPadding.y,
 			ImGui::GetWindowPos().y + max_cascade_height);
-		cascade_bottom = std::max(rendered_bottom, content_bottom);
+		cascade_bottom = compact ? rendered_bottom : std::max(rendered_bottom, content_bottom);
 	} else {
 		cascade_bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
 	}
@@ -437,13 +496,20 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 	static int ui_burst_count = 40;
 	const float particle_top_y = cascade_bottom + 14.0f;
 	ImGui::SetNextWindowBgAlpha(0.36f);
-	ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, particle_top_y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
-	ImGui::SetNextWindowSizeConstraints(ImVec2(410.0f, 0.0f), ImVec2(540.0f, 340.0f));
+	if (compact) {
+		const float w = std::max(120.0f, io.DisplaySize.x - 16.0f);
+		ImGui::SetNextWindowPos(ImVec2(8.0f, particle_top_y - 8.0f), ImGuiCond_Always);
+		ImGui::SetNextWindowSizeConstraints(ImVec2(w, 0.0f), ImVec2(w, std::max(120.0f, io.DisplaySize.y - particle_top_y)));
+		ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
+	} else {
+		ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, particle_top_y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+		ImGui::SetNextWindowSizeConstraints(ImVec2(410.0f, 0.0f), ImVec2(540.0f, 340.0f));
+	}
 	if (ImGui::Begin("Particle FX & Telemetry", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
 		ImGui::Text("Particles: %zu / %zu", particle_system.getActiveCount(), particle_system.getMaxCapacity());
 		float frac = static_cast<float>(particle_system.getActiveCount()) / static_cast<float>(particle_system.getMaxCapacity());
 		ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f));
-		ImGui::PushItemWidth(180.0f);
+		ImGui::PushItemWidth(180.0f * ui_scale);
 		ImGui::SliderInt("Burst", &ui_burst_count, 5, 800);
 		ImGui::PopItemWidth();
 		if (ImGui::Button("Spark Burst")) {

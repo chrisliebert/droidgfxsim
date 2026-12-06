@@ -3,6 +3,7 @@
 #include "graphics/imgui_overlay.h"
 #include "common/log.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 
@@ -36,6 +37,14 @@ ImGuiOverlay::ImGuiOverlay()
 ImGuiOverlay::~ImGuiOverlay() {
     shutdown();
 }
+
+#if !defined(__ANDROID__)
+namespace {
+ImGuiStyle g_base_style;     // desktop-sized style captured by applyGlassTheme()
+float g_style_scale = 1.0f;  // scale currently applied on top of g_base_style
+constexpr float kCompactWidthPx = 640.0f;
+}
+#endif
 
 void ImGuiOverlay::configureScaledFonts() {
 #if !defined(__ANDROID__)
@@ -86,6 +95,8 @@ void ImGuiOverlay::applyGlassTheme() {
     style.ScaleAllSizes(2.0f);
     style.WindowPadding = ImVec2(10.0f, 10.0f);
     style.ItemSpacing = ImVec2(10.0f, 7.0f);
+    g_base_style = style;
+    g_style_scale = 1.0f;
 #endif
 }
 
@@ -258,6 +269,33 @@ void ImGuiOverlay::beginFrame() {
     ImGui_ImplOpenGL3_NewFrame();
 #endif
     ImGui_ImplGlfw_NewFrame();
+
+    // Responsive layout: the UI was designed for ~1000 px wide canvases. On a phone (narrow canvas) shrink the
+    // font/spacing, enlarge touch hit-boxes and let the windows stack full-width (see renderHUD / main.cc).
+    {
+        ImGuiIO& io = ImGui::GetIO();
+        const float width_px = io.DisplaySize.x;
+        compact_layout = width_px > 0.0f && width_px < kCompactWidthPx;
+        const float target = compact_layout ? std::min(0.9f, std::max(0.5f, width_px / 700.0f)) : 1.0f;
+        if (std::abs(target - g_style_scale) > 0.01f) {
+            ImGuiStyle& style = ImGui::GetStyle();
+            style = g_base_style;
+            if (target < 0.999f) {
+                style.ScaleAllSizes(target);
+                // Keep controls finger-sized even though the font shrank.
+                style.FramePadding = ImVec2(8.0f, 7.0f);
+                style.ItemSpacing = ImVec2(8.0f, 8.0f);
+                style.WindowPadding = ImVec2(8.0f, 8.0f);
+                style.ScrollbarSize = 18.0f;
+                style.GrabMinSize = 18.0f;
+                style.TouchExtraPadding = ImVec2(6.0f, 6.0f);
+            }
+            g_style_scale = target;
+        }
+        ui_scale = g_style_scale;
+        io.FontGlobalScale = ui_scale;
+    }
+
     ImGui::NewFrame();
 #endif
 }
@@ -299,16 +337,25 @@ void ImGuiOverlay::renderHUD(const TelemetryData& data) {
     avg_frame_time = history_count > 0 ? (sum / static_cast<float>(history_count)) : 0.0f;
 
     // HUD window configuration: sleek compact 2x-DPI translucent overlay anchored top-left
-    ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(575.0f, 0.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(565.0f, 0.0f), ImVec2(620.0f, 760.0f));
+    if (compact_layout) {
+        // Phone: full-width window pinned top-left, collapsed until the user opens it.
+        const ImGuiIO& layout_io = ImGui::GetIO();
+        const float w = std::max(120.0f, layout_io.DisplaySize.x - 16.0f);
+        ImGui::SetNextWindowPos(ImVec2(8.0f, 8.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(w, 0.0f), ImVec2(w, std::max(120.0f, layout_io.DisplaySize.y - 16.0f)));
+        ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
+    } else {
+        ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(575.0f, 0.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(565.0f, 0.0f), ImVec2(620.0f, 760.0f));
+    }
     ImGui::SetNextWindowBgAlpha(0.36f);
 
     if (ImGui::Begin("droidgfxsim Telemetry & Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::PushItemWidth(210.0f);
+        ImGui::PushItemWidth(210.0f * ui_scale);
 
         // Section 1: Telemetry Dashboard
-        if (ImGui::CollapsingHeader("Telemetry & Profiling", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::CollapsingHeader("Telemetry & Profiling", compact_layout ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
             ImGui::TextColored(ImVec4(0.2f, 0.9f, 0.4f, 1.0f), "FPS: %d (%.2f ms)", telemetry.fps, telemetry.frame_time_ms);
             if (ImGui::Checkbox("VSync (Cap FPS)", &controls.vsync_enabled)) {
                 controls.vsync_changed = true;
@@ -409,6 +456,7 @@ void ImGuiOverlay::renderHUD(const TelemetryData& data) {
 
         ImGui::PopItemWidth();
     }
+    hud_bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
     ImGui::End();
 #else
     (void)data;

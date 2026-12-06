@@ -204,11 +204,16 @@
         border: 0; border-radius: 0; box-shadow: none;
         z-index: 2147483000;
       }
-      button.fs-exit {
+      #fs-controls {
         position: absolute;
-        top: calc(env(safe-area-inset-top, 0px) + 10px);
+        bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
         right: calc(env(safe-area-inset-right, 0px) + 10px);
         z-index: 30;
+        display: flex;
+        gap: 8px;
+      }
+      #fs-controls[hidden] { display: none; }
+      button.fs-exit {
         background: rgba(13, 17, 23, 0.78);
         color: #ffffff;
         border: 1px solid rgba(255, 255, 255, 0.45);
@@ -220,6 +225,8 @@
         -webkit-tap-highlight-color: transparent;
       }
       button.fs-exit[hidden] { display: none; }
+      button.btn[hidden] { display: none; }
+      #btn-reload { margin-top: 4px; }
 
       /* ---- Error / diagnostics UI ---- */
       #status.error { color: #ff7b72; font-weight: 600; text-align: center; padding: 0 16px; max-width: 100%; word-break: break-word; }
@@ -259,6 +266,7 @@
         <span class="badge">WebAssembly / WebGL2</span>
       </div>
       <div class="controls-bar">
+        <button class="btn" id="btn-ui" type="button" onclick="toggleUi()">Hide UI</button>
         <button class="btn" id="btn-diag" type="button" onclick="toggleDiagnostics()">Diagnostics</button>
         <button class="btn" id="btn-fullscreen" type="button" onclick="toggleFullscreen()">Fullscreen</button>
       </div>
@@ -274,9 +282,13 @@
             <div class="progress-bar" id="progress"></div>
           </div>
           <pre id="error-box" hidden></pre>
+          <button class="btn" id="btn-reload" type="button" hidden onclick="reloadFresh()">Reload page</button>
         </div>
         <div id="toast" hidden></div>
-        <button class="fs-exit" id="btn-fs-exit" type="button" hidden onclick="toggleFullscreen()">&#10005; Exit fullscreen</button>
+        <div id="fs-controls" hidden>
+          <button class="fs-exit" id="btn-fs-ui" type="button" onclick="toggleUi()">Hide UI</button>
+          <button class="fs-exit" id="btn-fs-exit" type="button" onclick="toggleFullscreen()">&#10005; Exit fullscreen</button>
+        </div>
         <canvas class="emscripten" id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
       </div>
     </main>
@@ -314,6 +326,10 @@
       var diagText = document.getElementById('diag-text');
       var fsButton = document.getElementById('btn-fullscreen');
       var fsExitButton = document.getElementById('btn-fs-exit');
+      var fsControls = document.getElementById('fs-controls');
+      var uiButton = document.getElementById('btn-ui');
+      var fsUiButton = document.getElementById('btn-fs-ui');
+      var reloadButton = document.getElementById('btn-reload');
       var diagButton = document.getElementById('btn-diag');
 
       /* ------------------------------------------------------------------
@@ -405,7 +421,8 @@
         progressContainer.style.display = 'none';
         statusElement.className = 'error';
         statusElement.textContent = title;
-        statusSubElement.textContent = 'Tap the Diagnostics button above for details and send them along.';
+        statusSubElement.textContent = 'If the site was just updated, tap Reload page to fetch the newest files. Otherwise tap Diagnostics above for details.';
+        reloadButton.hidden = false;
         errorBox.hidden = false;
         errorBox.textContent = (detail ? detail + '\n\n' : '') + lastLinesText(12);
         Module.setStatus = function(text) { if (text) dlog('STATUS', text); };
@@ -536,6 +553,30 @@
       }
 
       /* ------------------------------------------------------------------
+       * "Hide UI": the engine's ImGui panels can cover a phone-sized canvas completely.
+       * ------------------------------------------------------------------ */
+      var uiVisible = true;
+      function toggleUi() {
+        if (!diag.firstDraw || typeof Module.ccall !== 'function') return;
+        uiVisible = !uiVisible;
+        try {
+          Module.ccall('droidgfx_set_ui_visible', null, ['number'], [uiVisible ? 1 : 0]);
+        } catch (e) {
+          dlog('WARN', 'toggle UI failed: ' + e);
+          uiVisible = !uiVisible;
+        }
+        var label = uiVisible ? 'Hide UI' : 'Show UI';
+        uiButton.textContent = label;
+        fsUiButton.textContent = label;
+        dlog('INFO', 'UI ' + (uiVisible ? 'shown' : 'hidden'));
+      }
+
+      // Reload fetching a fresh copy of the page itself (the page is cached briefly by the host).
+      function reloadFresh() {
+        location.replace(location.pathname + '?r=' + Date.now());
+      }
+
+      /* ------------------------------------------------------------------
        * Fullscreen: native API when it exists (desktop, iPad), otherwise a
        * CSS "pseudo-fullscreen" (iPhone Safari has no Element.requestFullscreen).
        * ------------------------------------------------------------------ */
@@ -556,7 +597,7 @@
       function updateFullscreenUi() {
         var on = diag.pseudoFs || !!nativeFullscreenElement();
         fsButton.textContent = on ? 'Exit Fullscreen' : 'Fullscreen';
-        fsExitButton.hidden = !on;
+        fsControls.hidden = !on;
       }
 
       // Keep the WebGL drawing buffer (and the engine's viewport/projection) matched to the displayed size.
@@ -695,6 +736,14 @@
       };
 
       Module.setStatus('Initializing WebAssembly runtime...');
+      // A <script>/resource failing to load (for example a page that is a few minutes out of date asking for files
+      // a newer deploy has already replaced) does not reach window.onerror; catch it in the capture phase.
+      window.addEventListener('error', function(e) {
+        var t = e.target;
+        if (t && t !== window && t.tagName === 'SCRIPT') {
+          showFatal('Could not load the simulation script', String(t.src || '').split('/').pop());
+        }
+      }, true);
       window.onerror = function(message, source, line, col, error) {
         var msg = String(message);
         if (msg === 'unwind' || msg.indexOf('ResizeObserver') !== -1) return false;

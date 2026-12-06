@@ -134,6 +134,12 @@ public:
     }
 
     bool isInitialized() const { return initialized; }
+
+    // Responsive layout hints, refreshed every beginFrame() from the display size so the UI stays usable on
+    // phones: below ~640 px wide the windows stack full-width, start collapsed and use a smaller font.
+    float ui_scale = 1.0f;          // 1.0 on desktop-sized displays, ~0.5 on a phone
+    bool compact_layout = false;    // true on narrow displays
+    float hud_bottom = 0.0f;        // bottom edge of the telemetry window after renderHUD()
 };
 
 #endif // _IMGUI_OVERLAY_H_
