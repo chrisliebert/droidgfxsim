@@ -1,0 +1,120 @@
+name: Mobile Builds (Android APK + iOS app)
+
+on:
+  push:
+    branches: [ mobile-builds ]
+  workflow_dispatch:
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-apk:
+    name: Android debug APK (arm64-v8a, armeabi-v7a, x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        run: |
+          yes | ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null
+          ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --install \
+            "platform-tools" "platforms;android-34" "build-tools;34.0.0" \
+            "cmake;3.22.1" "ndk;26.1.10909125"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/26.1.10909125" >> $GITHUB_ENV
+
+      - name: Assemble debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
+
+      - name: Inspect APK
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          ${ANDROID_HOME}/build-tools/34.0.0/aapt2 dump badging "$APK" | grep -E "package|sdkVersion|native-code|launchable"
+          unzip -l "$APK" | grep -E "lib/|assets/"
+          cp "$APK" droidgfxsim-debug.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: droidgfxsim-android-debug-apk
+          path: droidgfxsim-debug.apk
+
+  ios-app:
+    name: iOS app (simulator + unsigned device build)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Toolchain info
+        run: |
+          xcodebuild -version
+          cmake --version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphonesimulator --show-sdk-version
+
+      - name: Configure + build for iOS Simulator (arm64)
+        run: |
+          cmake -S ios -B build-ios-sim -G Xcode \
+            -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/ios.toolchain.cmake \
+            -DIOS_PLATFORM=SIMULATORARM64
+          cmake --build build-ios-sim --config Release --target DroidGfxSim -- \
+            -sdk iphonesimulator -quiet CODE_SIGNING_ALLOWED=NO
+          APP=$(find build-ios-sim -maxdepth 4 -path '*Release-iphonesimulator/DroidGfxSim.app' | head -1)
+          echo "SIM_APP=$APP" >> $GITHUB_ENV
+          ls -la "$APP" "$APP/assets"
+
+      - name: Configure + build for iOS device (arm64, unsigned)
+        run: |
+          cmake -S ios -B build-ios-device -G Xcode \
+            -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/ios.toolchain.cmake \
+            -DIOS_PLATFORM=OS
+          cmake --build build-ios-device --config Release --target DroidGfxSim -- \
+            -sdk iphoneos -quiet CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          APP=$(find build-ios-device -maxdepth 4 -path '*Release-iphoneos/DroidGfxSim.app' | head -1)
+          echo "DEVICE_APP=$APP" >> $GITHUB_ENV
+          file "$APP/DroidGfxSim"
+
+      - name: Package artifacts
+        run: |
+          mkdir -p out/Payload
+          cp -R "$DEVICE_APP" out/Payload/
+          (cd out && zip -qry DroidGfxSim-unsigned.ipa Payload)
+          (cd "$(dirname "$SIM_APP")" && zip -qry "$GITHUB_WORKSPACE/out/DroidGfxSim-simulator.app.zip" DroidGfxSim.app)
+          ls -la out
+
+      - name: Simulator smoke test (install, launch, screenshot)
+        continue-on-error: true
+        run: |
+          DEV=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
+          echo "Simulator: $DEV"
+          xcrun simctl boot "$DEV" || true
+          xcrun simctl bootstatus "$DEV" -b
+          xcrun simctl install "$DEV" "$SIM_APP"
+          xcrun simctl launch "$DEV" com.droidgfxsim.app
+          sleep 25
+          xcrun simctl io "$DEV" screenshot out/ios-simulator-screenshot.png
+          xcrun simctl spawn "$DEV" log show --last 2m --style compact --predicate 'process == "DroidGfxSim"' > out/ios-simulator-log.txt || true
+          tail -50 out/ios-simulator-log.txt || true
+          if xcrun simctl spawn "$DEV" launchctl list | grep -q com.droidgfxsim.app; then echo "App still running after 25s"; else echo "App NOT running (crashed?)"; ls ~/Library/Logs/DiagnosticReports/ | grep -i droidgfx && cp ~/Library/Logs/DiagnosticReports/*DroidGfxSim* out/ || true; exit 1; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: droidgfxsim-ios
+          path: |
+            out/DroidGfxSim-unsigned.ipa
+            out/DroidGfxSim-simulator.app.zip
+            out/ios-simulator-screenshot.png
+            out/ios-simulator-log.txt
+            out/*.ips
+          if-no-files-found: warn
