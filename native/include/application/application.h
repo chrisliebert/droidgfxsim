@@ -69,6 +69,11 @@ public:
 	float cascade_timer;
 	float cascade_interval;
 	float cascade_spawn_rate;
+	// Slider / clamp range for the debris object pool. The default stays at kDefaultDebrisPool;
+	// raising the slider grows the pool until this maximum, then oldest bodies are recycled.
+	static constexpr int kMinDebrisPool = 20;
+	static constexpr int kDefaultDebrisPool = 60;
+	static constexpr int kMaxDebrisPool = 2000;
 	int max_debris_pool;
 	std::vector<PhysicsNode*> spawned_debris_nodes;
 	size_t debris_recycle_index;

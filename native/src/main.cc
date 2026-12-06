@@ -509,7 +509,7 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 		ImGui::PushItemWidth(190.0f * ui_scale);
 		ImGui::Checkbox("Continuous Cascade (C)", &application->cascade_mode_active);
 		ImGui::SliderFloat("Spawn Rate", &application->cascade_spawn_rate, 0.5f, 400.0f, "%.1f obj/s", ImGuiSliderFlags_Logarithmic);
-		ImGui::SliderInt("Pool Limit", &application->max_debris_pool, 20, 1000, "%d objs");
+		ImGui::SliderInt("Pool Limit", &application->max_debris_pool, Application::kMinDebrisPool, Application::kMaxDebrisPool, "%d objs");
 		ImGui::Separator();
 		ImGui::TextUnformatted("Physics Backend");
 		if (application->simulation) {
@@ -622,7 +622,7 @@ EMSCRIPTEN_KEEPALIVE void droidgfx_set_spawn_rate(double rate) {
 }
 EMSCRIPTEN_KEEPALIVE int droidgfx_get_pool_limit() { return application ? application->max_debris_pool : 0; }
 EMSCRIPTEN_KEEPALIVE void droidgfx_set_pool_limit(int limit) {
-	if (application) application->max_debris_pool = std::min(1000, std::max(20, limit));
+	if (application) application->max_debris_pool = std::min(Application::kMaxDebrisPool, std::max(Application::kMinDebrisPool, limit));
 }
 EMSCRIPTEN_KEEPALIVE void droidgfx_fire() { fireProjectileFromCamera(); }
 EMSCRIPTEN_KEEPALIVE void droidgfx_pour_wave() { if (application) application->spawnSummitWave(20); }

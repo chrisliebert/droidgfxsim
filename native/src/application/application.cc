@@ -113,7 +113,7 @@ Application::Application() {
     cascade_timer = 0.0f;
     cascade_interval = 0.35f;
     cascade_spawn_rate = 3.0f;
-    max_debris_pool = 60;
+    max_debris_pool = kDefaultDebrisPool;
     debris_recycle_index = 0;
     simulation = new Simulation();
 	assert(simulation);
