@@ -114,28 +114,40 @@ Sphere sphereFrom4(const glm::vec3& p1, const glm::vec3& p2, const glm::vec3& p3
     return bestSphere;
 }
 
-Sphere b_minidisk(std::vector<glm::vec3>& P, size_t n, std::vector<glm::vec3>& R) {
-    if (n == 0 || R.size() == 4) {
-        switch (R.size()) {
-            case 0: return sphereFrom0();
-            case 1: return sphereFrom1(R[0]);
-            case 2: return sphereFrom2(R[0], R[1]);
-            case 3: return sphereFrom3(R[0], R[1], R[2]);
-            case 4: return sphereFrom4(R[0], R[1], R[2], R[3]);
-        }
+// Sphere defined by the current support set R (0..4 points).
+Sphere sphereFromSupport(const std::vector<glm::vec3>& R) {
+    switch (R.size()) {
+        case 0: return sphereFrom0();
+        case 1: return sphereFrom1(R[0]);
+        case 2: return sphereFrom2(R[0], R[1]);
+        case 3: return sphereFrom3(R[0], R[1], R[2]);
+        default: return sphereFrom4(R[0], R[1], R[2], R[3]);
     }
+}
 
-    const glm::vec3 p = P[n - 1];
-    Sphere d = b_minidisk(P, n - 1, R);
-
-    if (contains(d, p)) {
+// Welzl's minimal enclosing sphere of the first n points of P with support set R.
+//
+// This computes exactly what the textbook recursion
+//     d = b(P, n-1, R); if (contains(d, P[n-1])) return d; return b(P, n-1, R + P[n-1]);
+// computes, but walks the points with a loop instead of recursing once per point. The recursion
+// depth is therefore bounded by the support-set size (at most 4 nested calls) instead of by the
+// number of points. The per-point recursion needed one native stack frame per vertex, which
+// overflowed the (smaller) JavaScriptCore stack on iOS Safari for meshes with a few thousand vertices.
+Sphere b_minidisk(std::vector<glm::vec3>& P, size_t n, std::vector<glm::vec3>& R) {
+    Sphere d = sphereFromSupport(R);
+    if (R.size() >= 4) {
         return d;
     }
 
-    R.push_back(p);
-    Sphere res = b_minidisk(P, n - 1, R);
-    R.pop_back();
-    return res;
+    for (size_t i = 1; i <= n; ++i) {
+        const glm::vec3 p = P[i - 1];
+        if (!contains(d, p)) {
+            R.push_back(p);
+            d = b_minidisk(P, i - 1, R);
+            R.pop_back();
+        }
+    }
+    return d;
 }
 
 } // anonymous namespace
