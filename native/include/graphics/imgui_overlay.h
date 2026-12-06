@@ -47,7 +47,7 @@ struct SimulationControls {
     int selected_preset = 0; // 0: Default, 1: Jenga, 2: Wrecking Ball, 3: Compound, 4: Stress Benchmark
     bool preset_changed = false;
     bool hot_reload_requested = false;
-    bool vsync_enabled = true;
+    bool vsync_enabled = false;
     bool vsync_changed = false;
     bool vulkan_supported = false;
     bool vulkan_backend_active = false;

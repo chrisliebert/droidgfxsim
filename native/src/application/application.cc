@@ -11,6 +11,8 @@
 #endif
 #include <glm/gtx/quaternion.hpp>
 
+#include "BulletCollision/CollisionShapes/btShapeHull.h"
+
 #include "application/application.h"
 #include "common/log.h"
 #include "physics/raycast_picker.h"
@@ -515,6 +517,17 @@ void Application::spawnDynamicDebris(float x, float y, float z, float radius, fl
 			btConvexHullShape* hull = new btConvexHullShape();
 			for (const auto& v : geom_node->vertex_data) {
 				hull->addPoint(btVector3(v.position[0], v.position[1], v.position[2]), false);
+			}
+			if (hull->getNumPoints() > 64) {
+				btShapeHull shape_hull(hull);
+				if (shape_hull.buildHull(0.01f) && shape_hull.numVertices() >= 4) {
+					btConvexHullShape* simplified = new btConvexHullShape(
+						reinterpret_cast<const btScalar*>(shape_hull.getVertexPointer()),
+						shape_hull.numVertices(),
+						sizeof(btVector3));
+					delete hull;
+					hull = simplified;
+				}
 			}
 			hull->recalcLocalAabb();
 			hull->setMargin(0.01f);

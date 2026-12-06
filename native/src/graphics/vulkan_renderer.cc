@@ -315,7 +315,7 @@ VulkanRenderer::VulkanRenderer()
     , isHeadless(true)
     , initialized(false)
     , framebufferResized(false)
-    , vsync_enabled(true)
+    , vsync_enabled(false)
     , graphicsQueueFamilyIndex(0)
     , presentQueueFamilyIndex(0)
     , swapChainExtent{1200, 800}
@@ -936,6 +936,9 @@ void VulkanRenderer::ensureMeshBuffers(scenegraph::GeometryNode* geomNode) {
                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                  mb.vertexBuffer,
                  mb.vertexBufferMemory);
+    if (mb.vertexBuffer == VK_NULL_HANDLE) {
+        return;
+    }
 
     uploadBufferData(mb.vertexBufferMemory, geomNode->vertex_data.data(), vertexBufferSize);
 
@@ -948,6 +951,13 @@ void VulkanRenderer::ensureMeshBuffers(scenegraph::GeometryNode* geomNode) {
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                      mb.indexBuffer,
                      mb.indexBufferMemory);
+        if (mb.indexBuffer == VK_NULL_HANDLE) {
+            vkDestroyBuffer(device, mb.vertexBuffer, nullptr);
+            if (mb.vertexBufferMemory != VK_NULL_HANDLE) {
+                vkFreeMemory(device, mb.vertexBufferMemory, nullptr);
+            }
+            return;
+        }
 
         uploadBufferData(mb.indexBufferMemory, geomNode->index_data.data(), indexBufferSize);
     }

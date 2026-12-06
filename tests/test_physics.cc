@@ -1880,6 +1880,78 @@ int runPhysicsTests() {
                     }
                 }
             }
+            {
+                auto runParityCase = [](bool use_gpu) -> std::pair<float, float> {
+                    PhysicsTestSimulation sim;
+                    sim.setPhysicsBackend(use_gpu);
+                    sim.setGpuBodyThreshold(256);
+
+                    scenegraph::TransformNode terrain_node;
+                    terrain_node.name = "ParityTerrain";
+                    auto hf = std::make_unique<droidgfxsim::HeightmapTerrain>();
+                    hf->generateProcedural(61, 61, 0.75f, 0.75f, -1.5f, 6.0f);
+                    sim.addTerrainNode(&terrain_node, std::move(hf));
+
+                    scenegraph::TransformNode drop_node;
+                    drop_node.name = "ParityDrop";
+                    drop_node.matrix = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 20.0f, 0.0f));
+                    sim.addPhysicsSphereNode(&drop_node, 1.0f, 0.5f);
+
+                    scenegraph::TransformNode roll_node;
+                    roll_node.name = "ParityRoll";
+                    roll_node.matrix = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 10.0f, -8.0f));
+                    sim.addPhysicsSphereNode(&roll_node, 1.0f, 0.5f);
+
+                    for (int step = 0; step < 60; ++step) {
+                        sim.step();
+                    }
+                    btTransform drop_t, roll_t;
+                    sim.rigid_bodies["ParityDrop"]->getMotionState()->getWorldTransform(drop_t);
+                    sim.rigid_bodies["ParityRoll"]->getMotionState()->getWorldTransform(roll_t);
+                    return {static_cast<float>(drop_t.getOrigin().y()),
+                            static_cast<float>(roll_t.getOrigin().z())};
+                };
+                const auto [cpu_drop_y, cpu_roll_z] = runParityCase(false);
+                const auto [gpu_drop_y, gpu_roll_z] = runParityCase(true);
+                std::cout << "    [PARITY] CPU drop_y=" << cpu_drop_y << " roll_z=" << cpu_roll_z
+                          << " | GPU drop_y=" << gpu_drop_y << " roll_z=" << gpu_roll_z << std::endl;
+                ASSERT_TRUE(std::abs(cpu_drop_y - gpu_drop_y) < 0.75f);
+
+                auto measureHillsideApp = [](bool use_gpu) -> std::pair<float, float> {
+                    std::srand(42);
+                    Application app;
+                    app.cascade_mode_active = false;
+                    app.simulation->setPhysicsBackend(use_gpu);
+                    app.simulation->setGpuBodyThreshold(256);
+                    app.spawnSummitWave(10);
+                    const int before = static_cast<int>(app.spawned_debris_nodes.size());
+                    for (int s = 0; s < 120; ++s) {
+                        app.step();
+                    }
+                    float total_speed = 0.0f;
+                    float total_z = 0.0f;
+                    int count = 0;
+                    for (int i = 0; i < before; ++i) {
+                        btRigidBody* b = app.spawned_debris_nodes[i]->body;
+                        if (!b) continue;
+                        btTransform t;
+                        if (b->getMotionState()) b->getMotionState()->getWorldTransform(t);
+                        else t = b->getWorldTransform();
+                        total_speed += static_cast<float>(b->getLinearVelocity().length());
+                        total_z += static_cast<float>(t.getOrigin().z());
+                        count++;
+                    }
+                    return {count ? total_speed / count : 0.0f,
+                            count ? total_z / count : 0.0f};
+                };
+                const auto [cpu_spd, cpu_z] = measureHillsideApp(false);
+                const auto [gpu_spd, gpu_z] = measureHillsideApp(true);
+                std::cout << "    [HILLSIDE_PARITY] CPU avg_speed=" << cpu_spd << " avg_z=" << cpu_z
+                          << " | GPU avg_speed=" << gpu_spd << " avg_z=" << gpu_z << std::endl;
+                ASSERT_TRUE(cpu_spd > 0.2f);
+                ASSERT_TRUE(gpu_spd > 0.2f);
+                ASSERT_TRUE(gpu_spd < cpu_spd * 1.75f);
+            }
 #else
             std::cout << "Patched Bullet3 OpenCL runtime not present (upstream Bullet 3.25 compatibility mode); verifying multi-body CPU fallback.\n";
             {

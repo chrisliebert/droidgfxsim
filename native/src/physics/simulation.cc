@@ -21,6 +21,72 @@
 
 #include <unordered_map>
 
+namespace {
+
+btVector3 sampleTerrainNormal(const droidgfxsim::HeightmapTerrain* heightmap,
+		float x, float z) {
+	if (!heightmap) {
+		return btVector3(btScalar(0), btScalar(1), btScalar(0));
+	}
+	const btScalar sample_x = btMax(
+			btScalar(0.01), btScalar(std::fabs(heightmap->getScaleX())));
+	const btScalar sample_z = btMax(
+			btScalar(0.01), btScalar(std::fabs(heightmap->getScaleZ())));
+	const float dx = static_cast<float>(sample_x);
+	const float dz = static_cast<float>(sample_z);
+	const btScalar slope_x = btScalar(
+			heightmap->getHeightAt(x + dx, z) -
+			heightmap->getHeightAt(x - dx, z)) / (btScalar(2) * sample_x);
+	const btScalar slope_z = btScalar(
+			heightmap->getHeightAt(x, z + dz) -
+			heightmap->getHeightAt(x, z - dz)) / (btScalar(2) * sample_z);
+	return btVector3(-slope_x, btScalar(1), -slope_z).normalized();
+}
+
+btVector3 findShapeSupportWorld(const btCollisionShape* shape,
+		const btTransform& world_trans, const btVector3& dir_ws,
+		const btVector3& fallback_ws) {
+	if (!shape) {
+		return fallback_ws;
+	}
+	if (shape->isConvex()) {
+		btVector3 local_dir = world_trans.getBasis().transpose() * dir_ws;
+		if (local_dir.length2() <= SIMD_EPSILON * SIMD_EPSILON) {
+			local_dir = btVector3(btScalar(0), btScalar(-1), btScalar(0));
+		}
+		return world_trans(
+				static_cast<const btConvexShape*>(shape)
+						->localGetSupportingVertex(local_dir));
+	}
+	if (shape->getShapeType() == COMPOUND_SHAPE_PROXYTYPE) {
+		const btCompoundShape* compound =
+				static_cast<const btCompoundShape*>(shape);
+		const int child_count = compound->getNumChildShapes();
+		if (child_count <= 0) {
+			return fallback_ws;
+		}
+		btVector3 best_point = fallback_ws;
+		btScalar best_proj = -BT_LARGE_FLOAT;
+		for (int c = 0; c < child_count; ++c) {
+			const btCollisionShape* child_shape = compound->getChildShape(c);
+			if (!child_shape) continue;
+			const btTransform child_trans =
+					world_trans * compound->getChildTransform(c);
+			const btVector3 candidate = findShapeSupportWorld(
+					child_shape, child_trans, dir_ws, fallback_ws);
+			const btScalar proj = candidate.dot(dir_ws);
+			if (proj > best_proj) {
+				best_proj = proj;
+				best_point = candidate;
+			}
+		}
+		return best_point;
+	}
+	return fallback_ws;
+}
+
+}  // namespace
+
 struct GpuPrimitiveBody {
 	cl_float4 position;
 	cl_float4 velocity;
@@ -457,23 +523,31 @@ struct GpuPhysicsBackend {
 				if (!heightmap) return -1;
 				const int width = heightmap->getWidth();
 				const int length = heightmap->getLength();
+				const int stride = (width > 65 && length > 65 &&
+						(width - 1) % 2 == 0 && (length - 1) % 2 == 0) ? 2 : 1;
+				const int sampled_w = (width - 1) / stride + 1;
+				const int sampled_l = (length - 1) / stride + 1;
 				const float origin_y = 0.5f * (heightmap->getMinHeight() +
 						heightmap->getMaxHeight());
 				const float half_width = 0.5f * (width - 1);
 				const float half_length = 0.5f * (length - 1);
-				terrain_vertices.reserve(width * length);
-				for (int z = 0; z < length; ++z)
-					for (int x = 0; x < width; ++x)
+				terrain_vertices.reserve(sampled_w * sampled_l);
+				for (int sz = 0; sz < sampled_l; ++sz) {
+					const int z = sz * stride;
+					for (int sx = 0; sx < sampled_w; ++sx) {
+						const int x = sx * stride;
 						terrain_vertices.push_back(b3MakeVector3(
 								(-half_width + x) * heightmap->getScaleX(),
 								heightmap->getGridHeight(x, z) - origin_y,
 								(-half_length + z) * heightmap->getScaleZ()));
-				terrain_indices.reserve((width - 1) * (length - 1) * 6);
-				for (int z = 0; z < length - 1; ++z)
-					for (int x = 0; x < width - 1; ++x) {
-						const int i00 = z * width + x;
+					}
+				}
+				terrain_indices.reserve((sampled_w - 1) * (sampled_l - 1) * 6);
+				for (int sz = 0; sz < sampled_l - 1; ++sz)
+					for (int sx = 0; sx < sampled_w - 1; ++sx) {
+						const int i00 = sz * sampled_w + sx;
 						const int i10 = i00 + 1;
-						const int i01 = i00 + width;
+						const int i01 = i00 + sampled_w;
 						const int i11 = i01 + 1;
 						terrain_indices.push_back(i00);
 						terrain_indices.push_back(i01);
@@ -577,13 +651,14 @@ struct GpuPhysicsBackend {
 #else
 		const int body_count = world->getNumCollisionObjects();
 		b3Config config;
-		config.m_maxConvexBodies = std::max(128, body_count + 64);
-		config.m_maxConvexShapes = std::max(1024, body_count * 2);
+		config.m_maxConvexBodies = std::max(1024, body_count + 256);
+		config.m_maxConvexShapes = std::max(2048, config.m_maxConvexBodies * 2);
 		config.m_maxFacesPerShape = 64;
-		config.m_maxBroadphasePairs = std::max(2048,
-				config.m_maxConvexBodies * 32);
+		config.m_maxBroadphasePairs = std::max(16384,
+				config.m_maxConvexBodies * 64);
 		config.m_maxContactCapacity = config.m_maxBroadphasePairs;
-		config.m_compoundPairCapacity = 65536;
+		config.m_compoundPairCapacity = std::max(131072,
+				config.m_maxConvexBodies * 128);
 		config.m_maxCompoundChildShapes = 8192;
 		bullet_body_capacity = config.m_maxConvexBodies;
 
@@ -626,7 +701,7 @@ struct GpuPhysicsBackend {
 			const btScalar predicted_motion =
 					(body->getLinearVelocity().length() +
 							gravity_magnitude * dt) * dt;
-			if (predicted_motion <= ccd_threshold) continue;
+			if (predicted_motion <= ccd_threshold * btScalar(4.0)) continue;
 			if (predicted_motion > ccd_threshold * max_ccd_substeps) {
 				cacheBulletFailure(world, heightmap,
 						"CCD motion exceeds the GPU substep limit", true);
@@ -669,6 +744,7 @@ struct GpuPhysicsBackend {
 #else
 		bullet_narrow_phase->writeAllBodiesToGpu();
 #endif
+		substep_count = std::min(substep_count, 2);
 		const float substep_dt = dt / substep_count;
 		for (int step = 0; step < substep_count; ++step) {
 			bullet_pipeline->stepSimulation(substep_dt);
@@ -721,41 +797,29 @@ struct GpuPhysicsBackend {
 					const btScalar radius =
 							static_cast<btSphereShape*>(collision_shape)->getRadius();
 					const btVector3 center = transform.getOrigin();
-					const btScalar sample_x = btMax(
-							btScalar(0.01), btScalar(std::fabs(heightmap->getScaleX())));
-					const btScalar sample_z = btMax(
-							btScalar(0.01), btScalar(std::fabs(heightmap->getScaleZ())));
-					const btScalar slope_x = (heightmap->getHeightAt(
-							static_cast<float>(center.x() + sample_x),
-							static_cast<float>(center.z())) -
-							heightmap->getHeightAt(
-									static_cast<float>(center.x() - sample_x),
-									static_cast<float>(center.z()))) /
-							(btScalar(2) * sample_x);
-					const btScalar slope_z = (heightmap->getHeightAt(
-							static_cast<float>(center.x()),
-							static_cast<float>(center.z() + sample_z)) -
-							heightmap->getHeightAt(
-									static_cast<float>(center.x()),
-									static_cast<float>(center.z() - sample_z))) /
-							(btScalar(2) * sample_z);
-					const btVector3 normal = btVector3(
-							-slope_x, btScalar(1), -slope_z).normalized();
-					btScalar ground_y = heightmap->getHeightAt(
+					btVector3 normal = sampleTerrainNormal(
+							heightmap,
 							static_cast<float>(center.x()),
 							static_cast<float>(center.z()));
-					for (int sample = 0; sample < 8; ++sample) {
-						const btScalar angle =
-								btScalar(6.28318530718f * sample / 8.f);
-						ground_y = btMax(ground_y, heightmap->getHeightAt(
-								static_cast<float>(center.x() +
-										btCos(angle) * radius),
-								static_cast<float>(center.z() +
-										btSin(angle) * radius)));
-					}
-					const btScalar penetration =
-							(ground_y + radius - center.y()) / normal.y();
+					const btVector3 contact_ws = center - normal * radius;
+					const float ground_y = heightmap->getHeightAt(
+							static_cast<float>(contact_ws.x()),
+							static_cast<float>(contact_ws.z()));
+					const float center_ground_y = heightmap->getHeightAt(
+							static_cast<float>(center.x()),
+							static_cast<float>(center.z()));
+					const btScalar slope_penetration =
+							(btScalar(ground_y) - contact_ws.y()) * normal.y();
+					const btScalar center_penetration =
+							(btScalar(center_ground_y) - (center.y() - radius)) *
+							normal.y();
+					const btScalar penetration = btMax(
+							slope_penetration, center_penetration);
 					if (penetration > btScalar(0)) {
+						normal = sampleTerrainNormal(
+								heightmap,
+								static_cast<float>(contact_ws.x()),
+								static_cast<float>(contact_ws.z()));
 						transform.getOrigin() += normal * penetration;
 
 						const btVector3 contact_offset = -normal * radius;
@@ -810,6 +874,13 @@ struct GpuPhysicsBackend {
 										friction_impulse) * inverse_inertia;
 							}
 						}
+						const btScalar rolling_friction = std::clamp(
+								body->getRollingFriction(), btScalar(0),
+								btScalar(0.95));
+						if (rolling_friction > btScalar(0)) {
+							angular_velocity *=
+									(btScalar(1) - rolling_friction);
+						}
 					}
 				} else if (collision_shape->getShapeType() !=
 						SPHERE_SHAPE_PROXYTYPE) {
@@ -817,60 +888,33 @@ struct GpuPhysicsBackend {
 					body->getCollisionShape()->getAabb(transform, aabb_min, aabb_max);
 					if (aabb_min.y() < heightmap->getMaxHeight()) {
 						const btVector3 center = transform.getOrigin();
-						const float half_x = static_cast<float>(
-								(aabb_max.x() - aabb_min.x()) * 0.5f);
-						const float half_z = static_cast<float>(
-								(aabb_max.z() - aabb_min.z()) * 0.5f);
-						float ground_y = heightmap->getHeightAt(
+						btVector3 normal = sampleTerrainNormal(
+								heightmap,
 								static_cast<float>(center.x()),
 								static_cast<float>(center.z()));
-						float contact_x = static_cast<float>(center.x());
-						float contact_z = static_cast<float>(center.z());
-						for (int sample = 0; sample < 8; ++sample) {
-							const float angle = 6.28318530718f * sample / 8.f;
-							const float x = static_cast<float>(center.x()) +
-									std::cos(angle) * half_x;
-							const float z = static_cast<float>(center.z()) +
-									std::sin(angle) * half_z;
-							const float sample_height =
-									heightmap->getHeightAt(x, z);
-							if (sample_height > ground_y) {
-								ground_y = sample_height;
-								contact_x = x;
-								contact_z = z;
-							}
-						}
-						const btScalar sample_x = btMax(btScalar(0.01),
-								btScalar(std::fabs(heightmap->getScaleX())));
-						const btScalar sample_z = btMax(btScalar(0.01),
-								btScalar(std::fabs(heightmap->getScaleZ())));
-						const btScalar slope_x = (heightmap->getHeightAt(
-								contact_x + static_cast<float>(sample_x),
-								contact_z) - heightmap->getHeightAt(
-										contact_x -
-												static_cast<float>(sample_x),
-										contact_z)) /
-								(btScalar(2) * sample_x);
-						const btScalar slope_z = (heightmap->getHeightAt(
-								contact_x, contact_z +
-										static_cast<float>(sample_z)) -
-								heightmap->getHeightAt(contact_x,
-										contact_z -
-												static_cast<float>(sample_z))) /
-								(btScalar(2) * sample_z);
-						const btVector3 normal = btVector3(
-								-slope_x, btScalar(1), -slope_z).normalized();
-						const btScalar penetration = btScalar(ground_y) -
-								aabb_min.y();
+						const btVector3 contact_ws = findShapeSupportWorld(
+								collision_shape, transform, -normal,
+								btVector3(center.x(), aabb_min.y(), center.z()));
+						normal = sampleTerrainNormal(
+								heightmap,
+								static_cast<float>(contact_ws.x()),
+								static_cast<float>(contact_ws.z()));
+						const btVector3 refined_contact_ws =
+								findShapeSupportWorld(
+										collision_shape, transform, -normal,
+										contact_ws);
+						const float ground_y = heightmap->getHeightAt(
+								static_cast<float>(refined_contact_ws.x()),
+								static_cast<float>(refined_contact_ws.z()));
+						const btScalar penetration =
+								(btScalar(ground_y) - refined_contact_ws.y()) *
+								normal.y();
 						if (penetration > btScalar(0) &&
 								normal.y() > SIMD_EPSILON) {
-							transform.getOrigin() += normal *
-									(penetration / normal.y());
+							transform.getOrigin() += normal * penetration;
 
-							const btVector3 contact_offset(
-									btScalar(contact_x) - center.x(),
-									aabb_min.y() - center.y(),
-									btScalar(contact_z) - center.z());
+							const btVector3 contact_offset =
+									refined_contact_ws - center;
 							const btMatrix3x3 basis = transform.getBasis();
 							const btMatrix3x3 inverse_basis = basis.transpose();
 							const btVector3 inverse_inertia_local =
@@ -951,6 +995,13 @@ struct GpuPhysicsBackend {
 													contact_offset.cross(
 															friction_impulse));
 								}
+							}
+							const btScalar rolling_friction = std::clamp(
+									body->getRollingFriction(), btScalar(0),
+									btScalar(0.95));
+							if (rolling_friction > btScalar(0)) {
+								angular_velocity *=
+										(btScalar(1) - rolling_friction);
 							}
 						}
 					}

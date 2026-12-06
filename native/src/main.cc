@@ -32,11 +32,11 @@
 #endif
 
 #ifndef MAX_SEQUENTIAL_UPDATE_COUNT
-#define MAX_SEQUENTIAL_UPDATE_COUNT 60
+#define MAX_SEQUENTIAL_UPDATE_COUNT 4
 #endif
 
-int width = 1200;
-int height = 800;
+int width = 1600;
+int height = 1000;
 Application* application = nullptr;
 bool is_mouse_dragging = false;
 double last_mouse_x = 0.0;
@@ -319,7 +319,7 @@ static GLFWwindow* createAppWindow(bool force_gl3, bool is_headless, bool vulkan
 		if (!gladLoadGLLoader((GLADloadproc) glfwGetProcAddress)) {
 			LOGE("Failed to initialize GLAD!");
 		}
-		glfwSwapInterval(1);
+		glfwSwapInterval(0);
 		LOGI("OpenGL %i.%i initialized", GLVersion.major, GLVersion.minor);
 #else
 		LOGI("OpenGL WebGL2/GLES3 initialized");
@@ -366,8 +366,8 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 	if (ImGui::Begin("Cascade Simulation", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
 		ImGui::PushItemWidth(190.0f);
 		ImGui::Checkbox("Continuous Cascade (C)", &application->cascade_mode_active);
-		ImGui::SliderFloat("Spawn Rate", &application->cascade_spawn_rate, 0.5f, 100.0f, "%.1f obj/s", ImGuiSliderFlags_Logarithmic);
-		ImGui::SliderInt("Pool Limit", &application->max_debris_pool, 20, 250, "%d objs");
+		ImGui::SliderFloat("Spawn Rate", &application->cascade_spawn_rate, 0.5f, 400.0f, "%.1f obj/s", ImGuiSliderFlags_Logarithmic);
+		ImGui::SliderInt("Pool Limit", &application->max_debris_pool, 20, 1000, "%d objs");
 		ImGui::Separator();
 		ImGui::TextUnformatted("Physics Backend");
 		if (application->simulation) {
@@ -386,7 +386,7 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 				syncSimulationPhysicsBackend(application->simulation);
 			}
 			int gpu_limit = desired_gpu_body_threshold;
-			if (ImGui::SliderInt("GPU Body Limit", &gpu_limit, 16, 1024, "%d bodies")) {
+			if (ImGui::SliderInt("GPU Body Limit", &gpu_limit, 16, 4096, "%d bodies")) {
 				desired_gpu_body_threshold = gpu_limit;
 				syncSimulationPhysicsBackend(application->simulation);
 			}
@@ -444,7 +444,7 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 		float frac = static_cast<float>(particle_system.getActiveCount()) / static_cast<float>(particle_system.getMaxCapacity());
 		ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f));
 		ImGui::PushItemWidth(180.0f);
-		ImGui::SliderInt("Burst", &ui_burst_count, 5, 200);
+		ImGui::SliderInt("Burst", &ui_burst_count, 5, 800);
 		ImGui::PopItemWidth();
 		if (ImGui::Button("Spark Burst")) {
 			if (application && application->camera) {
@@ -669,12 +669,14 @@ static bool switchRenderBackend(MainLoopState& state, bool target_vulkan) {
 int main(int argc, char** argv) {
 	bool force_gl2 = false;
 	bool force_gl3 = false;
+	bool force_opengl = false;
 	bool force_vulkan = false;
 	bool force_gpu_physics = false;
 
 	for (int i = 1; i < argc; i++) {
-		if (strcmp(argv[i], "--gl2") == 0) force_gl2 = true;
-		if (strcmp(argv[i], "--gl3") == 0) force_gl3 = true;
+		if (strcmp(argv[i], "--gl2") == 0) { force_gl2 = true; force_opengl = true; }
+		if (strcmp(argv[i], "--gl3") == 0) { force_gl3 = true; force_opengl = true; }
+		if (strcmp(argv[i], "--opengl") == 0 || strcmp(argv[i], "--gl") == 0) force_opengl = true;
 		if (strcmp(argv[i], "--vulkan") == 0) force_vulkan = true;
 		if (strcmp(argv[i], "--gpu-physics") == 0) force_gpu_physics = true;
 		if (strcmp(argv[i], "--headless") == 0) headless = true;
@@ -690,15 +692,17 @@ int main(int argc, char** argv) {
 	g_vulkan_supported = VulkanRenderer::isSupported();
 #endif
 
-	if (force_vulkan) {
+	if (force_vulkan || !force_opengl) {
 #if defined(DROIDGFXSIM_ENABLE_VULKAN)
 		if (g_vulkan_supported) {
 			using_vulkan = true;
-		} else {
+		} else if (force_vulkan) {
 			LOGI("[WARNING] --vulkan requested, but Vulkan is not supported on this system. Falling back to OpenGL.");
 		}
 #else
-		LOGI("[WARNING] --vulkan requested, but Vulkan backend is not built into this configuration. Falling back to OpenGL.");
+		if (force_vulkan) {
+			LOGI("[WARNING] --vulkan requested, but Vulkan backend is not built into this configuration. Falling back to OpenGL.");
+		}
 #endif
 	}
 
@@ -722,9 +726,9 @@ int main(int argc, char** argv) {
 			state.current_time = new_time;
 			state.accumulator += frame_time;
 			unsigned sequential_update_count = 0;
+			const double step_loop_start = glfwGetTime();
 
 			while (state.accumulator >= state.dt) {
-				glfwPollEvents();
 				if (glfwWindowShouldClose(state.window) == GLFW_TRUE) {
 					break;
 				}
@@ -849,7 +853,8 @@ int main(int argc, char** argv) {
 				state.accumulator -= state.dt;
 				sequential_update_count++;
 
-				if (sequential_update_count >= MAX_SEQUENTIAL_UPDATE_COUNT) {
+				if (sequential_update_count >= MAX_SEQUENTIAL_UPDATE_COUNT ||
+				    (glfwGetTime() - step_loop_start) >= state.dt) {
 					state.accumulator = std::fmod(state.accumulator, state.dt);
 					break;
 				}

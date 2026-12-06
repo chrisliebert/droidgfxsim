@@ -203,11 +203,11 @@ int runVulkanTests() {
     {
         std::cout << "  --- Test 4: VulkanRenderer Offscreen Scene Render & Texture Upload ---" << std::endl;
         VulkanRenderer renderer;
-        ASSERT_TRUE(renderer.isVSyncEnabled());
-        renderer.setVSync(false);
         ASSERT_FALSE(renderer.isVSyncEnabled());
         renderer.setVSync(true);
         ASSERT_TRUE(renderer.isVSyncEnabled());
+        renderer.setVSync(false);
+        ASSERT_FALSE(renderer.isVSyncEnabled());
         const bool initOk = renderer.init(nullptr);
         ASSERT_TRUE(initOk);
         if (initOk) {
@@ -299,11 +299,11 @@ int runVulkanTests() {
     {
         std::cout << "  --- Test 5: VulkanRenderer Application Default Scene Visibility ---" << std::endl;
         VulkanRenderer renderer;
-        ASSERT_TRUE(renderer.isVSyncEnabled());
-        renderer.setVSync(false);
         ASSERT_FALSE(renderer.isVSyncEnabled());
         renderer.setVSync(true);
         ASSERT_TRUE(renderer.isVSyncEnabled());
+        renderer.setVSync(false);
+        ASSERT_FALSE(renderer.isVSyncEnabled());
         const bool initOk = renderer.init(nullptr);
         if (initOk) {
             Application app;
