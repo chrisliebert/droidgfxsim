@@ -34,7 +34,7 @@ jobs:
       - name: Verify Emscripten installation
         run: |
           emcc -v
-          emcmake --version
+          cmake --version
 
       - name: Build WebAssembly Application
         run: |
