@@ -50,6 +50,7 @@ jobs:
           test -f dist/index.html
           test -f "dist/${WASM_BASENAME}.wasm"
           test -f "dist/${WASM_BASENAME}.js"
+          grep -q "${WASM_BASENAME}.js" dist/version.json
 
       - name: Upload GitHub Pages Artifact
         uses: actions/upload-pages-artifact@v3

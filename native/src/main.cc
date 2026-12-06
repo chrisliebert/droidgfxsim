@@ -185,6 +185,46 @@ void clickFunc(GLFWwindow* window, int button, int action, int mods) {
 	}
 }
 
+// Spark burst size shared by the ImGui "Particle FX" window and the web controls drawer.
+static int ui_burst_count = 40;
+// Last frame time seen by renderImGuiWidgets(), for the web telemetry readout.
+static double g_last_frame_time = 0.0;
+
+// Space key / web "Fire" button: launch a projectile from the camera with a muzzle burst.
+static void fireProjectileFromCamera() {
+	if (!application) {
+		return;
+	}
+	application->shootProjectile(35.0f);
+	if (application->camera) {
+		particle_system.emitBurst(
+			application->camera->position + application->camera->direction * 2.0f,
+			application->camera->direction,
+			25,
+			glm::vec4(1.0f, 0.6f, 0.2f, 1.0f)
+		);
+	}
+}
+
+// ImGui "Spark Burst" button / web "Sparks" button.
+static void emitSparkBurst(int count) {
+	if (application && application->camera) {
+		particle_system.emitBurst(
+			application->camera->position + application->camera->direction * 5.0f,
+			glm::vec3(0.0f, 1.0f, 0.0f),
+			count,
+			glm::vec4(1.0f, 0.6f, 0.1f, 1.0f)
+		);
+	} else {
+		particle_system.emitBurst(
+			glm::vec3(0.0f, 2.0f, 0.0f),
+			glm::vec3(0.0f, 1.0f, 0.0f),
+			count,
+			glm::vec4(1.0f, 0.6f, 0.1f, 1.0f)
+		);
+	}
+}
+
 void keyboardFunc(GLFWwindow* window, int key, int scancode, int action, int mods) {
 	(void) window; (void) scancode; (void) mods;
 	if (!headless && ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureKeyboard) {
@@ -201,15 +241,7 @@ void keyboardFunc(GLFWwindow* window, int key, int scancode, int action, int mod
 
 		if (application) {
 			if (key == GLFW_KEY_SPACE && action == GLFW_PRESS) {
-				application->shootProjectile(35.0f);
-				if (application->camera) {
-					particle_system.emitBurst(
-						application->camera->position + application->camera->direction * 2.0f,
-						application->camera->direction,
-						25,
-						glm::vec4(1.0f, 0.6f, 0.2f, 1.0f)
-					);
-				}
+				fireProjectileFromCamera();
 			}
 			if (key == GLFW_KEY_F1 && action == GLFW_PRESS) {
 				application->toggleDebugDrawer();
@@ -349,6 +381,12 @@ static GLFWwindow* createAppWindow(bool force_gl3, bool is_headless, bool vulkan
 		glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
 	}
 
+#if defined(__EMSCRIPTEN__) && defined(GLFW_SCALE_TO_MONITOR)
+	// Render at devicePixelRatio (the page caps it at 2) so text and edges are sharp on phones. Emscripten's GLFW
+	// keeps the window size and cursor in CSS pixels and only the framebuffer is scaled, which matches how this
+	// file uses them (glViewport/aspect from the framebuffer, picking from window size + cursor).
+	glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
+#endif
 	GLFWwindow* win = glfwCreateWindow(width, height, "Simulator", NULL, NULL);
 	if (win == NULL) {
 		return nullptr;
@@ -380,11 +418,56 @@ static GLFWwindow* createAppWindow(bool force_gl3, bool is_headless, bool vulkan
 	return win;
 }
 
+// Act on control changes requested through the ImGui panels or the web controls drawer.
+static void applyPendingControls(bool& reset_vk_cache, bool& switch_backend_requested, bool& switch_to_vulkan) {
+	auto& controls = imgui_overlay.getControls();
+	if (controls.step_requested) {
+		controls.step_requested = false;
+		application->step();
+	}
+	if (controls.preset_changed) {
+		controls.preset_changed = false;
+		if (loadScenePresetWithSync(controls.selected_preset)) {
+			reset_vk_cache = true;
+		}
+	}
+	if (application && application->camera &&
+	    std::abs(controls.camera_fov - application->camera->fov_degrees) > 0.01f) {
+		application->setCameraFov(controls.camera_fov);
+	}
+	if (controls.vsync_changed) {
+		controls.vsync_changed = false;
+		if (using_vulkan) {
+#if defined(DROIDGFXSIM_ENABLE_VULKAN)
+			if (g_vk_renderer) {
+				g_vk_renderer->setVSync(controls.vsync_enabled);
+			}
+#endif
+		} else {
+#if !defined(__EMSCRIPTEN__)
+			glfwSwapInterval(controls.vsync_enabled ? 1 : 0);
+#endif
+		}
+	}
+	if (controls.backend_switch_requested) {
+		controls.backend_switch_requested = false;
+		switch_backend_requested = true;
+		switch_to_vulkan = controls.requested_vulkan_backend;
+	}
+
+}
+
 static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, bool& reset_vk_cache, bool& switch_backend_requested, bool& switch_to_vulkan) {
 	reset_vk_cache = false;
 	switch_backend_requested = false;
 	switch_to_vulkan = using_vulkan;
-	if (headless || !application || !imgui_overlay.isInitialized() || !g_ui_visible) {
+	g_last_frame_time = frame_time;
+	if (headless || !application || !imgui_overlay.isInitialized()) {
+		return;
+	}
+	if (!g_ui_visible) {
+		// Panels hidden (phone default / "Hide UI"): still apply requests made from the web controls.
+		applyPendingControls(reset_vk_cache, switch_backend_requested, switch_to_vulkan);
 		return;
 	}
 
@@ -493,7 +576,6 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 	ImGui::End();
 
 	// Particle System Telemetry & Interactive Controls (cleanly below Cascade Simulation)
-	static int ui_burst_count = 40;
 	const float particle_top_y = cascade_bottom + 14.0f;
 	ImGui::SetNextWindowBgAlpha(0.36f);
 	if (compact) {
@@ -513,21 +595,7 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 		ImGui::SliderInt("Burst", &ui_burst_count, 5, 800);
 		ImGui::PopItemWidth();
 		if (ImGui::Button("Spark Burst")) {
-			if (application && application->camera) {
-				particle_system.emitBurst(
-					application->camera->position + application->camera->direction * 5.0f,
-					glm::vec3(0.0f, 1.0f, 0.0f),
-					ui_burst_count,
-					glm::vec4(1.0f, 0.6f, 0.1f, 1.0f)
-				);
-			} else {
-				particle_system.emitBurst(
-					glm::vec3(0.0f, 2.0f, 0.0f),
-					glm::vec3(0.0f, 1.0f, 0.0f),
-					ui_burst_count,
-					glm::vec4(1.0f, 0.6f, 0.1f, 1.0f)
-				);
-			}
+			emitSparkBurst(ui_burst_count);
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Clear")) {
@@ -536,43 +604,35 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 	}
 	ImGui::End();
 
-	auto& controls = imgui_overlay.getControls();
-	if (controls.step_requested) {
-		controls.step_requested = false;
-		application->step();
-	}
-	if (controls.preset_changed) {
-		controls.preset_changed = false;
-		if (loadScenePresetWithSync(controls.selected_preset)) {
-			reset_vk_cache = true;
-		}
-	}
-	if (application && application->camera &&
-	    std::abs(controls.camera_fov - application->camera->fov_degrees) > 0.01f) {
-		application->setCameraFov(controls.camera_fov);
-	}
-	if (controls.vsync_changed) {
-		controls.vsync_changed = false;
-		if (using_vulkan) {
-#if defined(DROIDGFXSIM_ENABLE_VULKAN)
-			if (g_vk_renderer) {
-				g_vk_renderer->setVSync(controls.vsync_enabled);
-			}
-#endif
-		} else {
-#if !defined(__EMSCRIPTEN__)
-			glfwSwapInterval(controls.vsync_enabled ? 1 : 0);
-#endif
-		}
-	}
-	if (controls.backend_switch_requested) {
-		controls.backend_switch_requested = false;
-		switch_backend_requested = true;
-		switch_to_vulkan = controls.requested_vulkan_backend;
-	}
+	applyPendingControls(reset_vk_cache, switch_backend_requested, switch_to_vulkan);
 
 	imgui_overlay.endFrame();
 }
+
+#if defined(__EMSCRIPTEN__)
+// Small C API for the web page's touch-friendly controls drawer (web/shell.html). Every function reads or writes
+// the same state the ImGui panels use, so both stay in sync.
+extern "C" {
+EMSCRIPTEN_KEEPALIVE int droidgfx_is_ready() { return application ? 1 : 0; }
+EMSCRIPTEN_KEEPALIVE int droidgfx_get_cascade() { return (application && application->cascade_mode_active) ? 1 : 0; }
+EMSCRIPTEN_KEEPALIVE void droidgfx_set_cascade(int on) { if (application) application->cascade_mode_active = on != 0; }
+EMSCRIPTEN_KEEPALIVE double droidgfx_get_spawn_rate() { return application ? application->cascade_spawn_rate : 0.0; }
+EMSCRIPTEN_KEEPALIVE void droidgfx_set_spawn_rate(double rate) {
+	if (application) application->cascade_spawn_rate = static_cast<float>(std::min(400.0, std::max(0.5, rate)));
+}
+EMSCRIPTEN_KEEPALIVE int droidgfx_get_pool_limit() { return application ? application->max_debris_pool : 0; }
+EMSCRIPTEN_KEEPALIVE void droidgfx_set_pool_limit(int limit) {
+	if (application) application->max_debris_pool = std::min(1000, std::max(20, limit));
+}
+EMSCRIPTEN_KEEPALIVE void droidgfx_fire() { fireProjectileFromCamera(); }
+EMSCRIPTEN_KEEPALIVE void droidgfx_pour_wave() { if (application) application->spawnSummitWave(20); }
+EMSCRIPTEN_KEEPALIVE void droidgfx_spark_burst() { emitSparkBurst(ui_burst_count); }
+EMSCRIPTEN_KEEPALIVE void droidgfx_clear_particles() { particle_system.clear(); }
+EMSCRIPTEN_KEEPALIVE double droidgfx_get_fps() { return g_last_frame_time > 0.0001 ? 1.0 / g_last_frame_time : 0.0; }
+EMSCRIPTEN_KEEPALIVE int droidgfx_get_body_count() { return application ? application->getRigidBodyCount() : 0; }
+EMSCRIPTEN_KEEPALIVE int droidgfx_get_particle_count() { return static_cast<int>(particle_system.getActiveCount()); }
+}
+#endif
 
 struct MainLoopState {
 	GLFWwindow* window = nullptr;

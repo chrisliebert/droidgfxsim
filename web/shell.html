@@ -5,6 +5,22 @@
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>DroidGfxSim — C++20 3D Graphics &amp; Physics Simulation</title>
+    <script>
+      // Phone/small-touch layout: narrow window, or a coarse (touch) pointer on a small screen (covers landscape).
+      // Set before first paint; kept current on resize/rotation by the page script.
+      window.droidIsMobile = function() {
+        var w = window.innerWidth, h = window.innerHeight;
+        var coarse = window.matchMedia && matchMedia('(pointer: coarse)').matches;
+        return w < 640 || (coarse && Math.min(w, h) < 640);
+      };
+      window.droidApplyLayoutClasses = function() {
+        var m = window.droidIsMobile(), cl = document.documentElement.classList;
+        cl.toggle('m', m);
+        cl.toggle('land', m && window.innerWidth > window.innerHeight);
+        return m;
+      };
+      window.droidApplyLayoutClasses();
+    </script>
     <style>
       * {
         box-sizing: border-box;
@@ -257,6 +273,74 @@
         font: 11px/1.35 ui-monospace, Menlo, Consolas, monospace; color: #c9d1d9;
         white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text;
       }
+
+      /* ---- Phone layout (html.m): canvas fills the screen below a slim header ---- */
+      .lbl-short { display: none; }
+      #btn-controls, #fab-fire { display: none; }
+      html.m, html.m body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+      html.m body { min-height: 0; height: 100vh; height: 100dvh; }
+      html.m header { padding: 6px 10px; padding-top: calc(env(safe-area-inset-top, 0px) + 6px); flex-wrap: nowrap; gap: 8px; }
+      html.m h1 { font-size: 16px; }
+      html.m .badge { display: none; }
+      html.m .controls-bar { gap: 6px; }
+      html.m button.btn { padding: 9px 12px; font-size: 14px; min-height: 40px; }
+      html.m .lbl-long { display: none; }
+      html.m .lbl-short { display: inline; }
+      html.m #btn-ui { display: none; }
+      html.m #btn-controls { display: inline-block; background: #1f6feb; border-color: #388bfd; color: #fff; }
+      html.m main { padding: 0; flex: 1; min-height: 0; }
+      html.m .viewport-container { max-width: none; width: 100%; height: 100%; aspect-ratio: auto; border: 0; border-radius: 0; box-shadow: none; }
+      html.m footer { display: none; }
+      html.m.land header { padding-top: 4px; padding-bottom: 4px; padding-left: calc(env(safe-area-inset-left, 0px) + 10px); padding-right: calc(env(safe-area-inset-right, 0px) + 10px); }
+      html.m.land button.btn { min-height: 34px; padding: 6px 12px; }
+      html.m.ready #fab-fire { display: block; }
+      #fab-fire {
+        position: absolute; z-index: 20;
+        right: calc(env(safe-area-inset-right, 0px) + 14px); bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+        width: 64px; height: 64px; border-radius: 50%;
+        background: rgba(218, 54, 51, 0.88); color: #fff; border: 2px solid rgba(255,255,255,0.7);
+        font-size: 15px; font-weight: 700; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+        box-shadow: 0 4px 14px rgba(0,0,0,0.5);
+      }
+      #fab-fire:active { transform: scale(0.94); }
+      html.m .viewport-container.pseudo-fullscreen #fs-controls { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 10px); }
+
+      /* ---- Controls drawer (bottom sheet in portrait, side sheet in landscape) ---- */
+      #drawer {
+        position: fixed; left: 0; right: 0; bottom: 0; z-index: 2147483100;
+        max-height: 62vh; max-height: 62dvh; overflow-y: auto; -webkit-overflow-scrolling: touch;
+        background: rgba(13, 17, 23, 0.97); border-top: 1px solid #388bfd; border-radius: 14px 14px 0 0;
+        padding: 10px 16px calc(env(safe-area-inset-bottom, 0px) + 16px);
+        transform: translateY(105%); transition: transform 0.22s ease; visibility: hidden;
+        box-shadow: 0 -8px 24px rgba(0,0,0,0.5); font-size: 15px;
+      }
+      #drawer.open { transform: none; visibility: visible; }
+      html.land #drawer {
+        left: auto; top: 0; width: min(380px, 55vw); max-height: none; height: 100%;
+        border-top: 0; border-left: 1px solid #388bfd; border-radius: 14px 0 0 14px;
+        padding-right: calc(env(safe-area-inset-right, 0px) + 16px);
+        transform: translateX(105%);
+      }
+      html.land #drawer.open { transform: none; }
+      #drawer .d-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+      #drawer .d-head strong { color: #58a6ff; font-size: 16px; }
+      #drawer .telemetry { font: 13px ui-monospace, Menlo, Consolas, monospace; color: #3fb950; margin-bottom: 10px; }
+      #drawer .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; border-bottom: 1px solid #21262d; }
+      #drawer .row label { flex: 1; }
+      #drawer .row .val { font: 13px ui-monospace, Menlo, Consolas, monospace; color: #8b949e; min-width: 76px; text-align: right; }
+      #drawer .slider { display: block; padding: 8px 0 10px; border-bottom: 1px solid #21262d; }
+      #drawer .slider .top { display: flex; justify-content: space-between; margin-bottom: 6px; }
+      #drawer input[type=range] { width: 100%; height: 32px; accent-color: #388bfd; }
+      #drawer input[type=checkbox] { width: 26px; height: 26px; accent-color: #388bfd; }
+      #drawer select { font-size: 15px; padding: 8px; border-radius: 8px; background: #21262d; color: #c9d1d9; border: 1px solid #30363d; max-width: 60%; }
+      #drawer .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 4px 0 10px; }
+      #drawer .actions button, #drawer .d-head button {
+        min-height: 46px; font-size: 15px; font-weight: 600; border-radius: 10px;
+        background: #21262d; color: #e6edf3; border: 1px solid #30363d; touch-action: manipulation;
+      }
+      #drawer .actions button.primary { background: #da3633; border-color: #f85149; color: #fff; }
+      #drawer .d-head button { min-height: 40px; padding: 0 14px; }
+      #drawer .hint { font-size: 12px; color: #8b949e; margin-top: 10px; line-height: 1.4; }
     </style>
   </head>
   <body>
@@ -266,9 +350,10 @@
         <span class="badge">WebAssembly / WebGL2</span>
       </div>
       <div class="controls-bar">
+        <button class="btn" id="btn-controls" type="button" onclick="toggleDrawer()">Controls</button>
         <button class="btn" id="btn-ui" type="button" onclick="toggleUi()">Hide UI</button>
-        <button class="btn" id="btn-diag" type="button" onclick="toggleDiagnostics()">Diagnostics</button>
-        <button class="btn" id="btn-fullscreen" type="button" onclick="toggleFullscreen()">Fullscreen</button>
+        <button class="btn" id="btn-diag" type="button" onclick="toggleDiagnostics()"><span class="lbl-long">Diagnostics</span><span class="lbl-short">Diag</span></button>
+        <button class="btn" id="btn-fullscreen" type="button" onclick="toggleFullscreen()"><span class="lbl-long" id="fs-label">Fullscreen</span><span class="lbl-short" id="fs-label-short">Full</span></button>
       </div>
     </header>
 
@@ -286,9 +371,10 @@
         </div>
         <div id="toast" hidden></div>
         <div id="fs-controls" hidden>
-          <button class="fs-exit" id="btn-fs-ui" type="button" onclick="toggleUi()">Hide UI</button>
+          <button class="fs-exit" id="btn-fs-ui" type="button" onclick="isMobile ? toggleDrawer() : toggleUi()">Hide UI</button>
           <button class="fs-exit" id="btn-fs-exit" type="button" onclick="toggleFullscreen()">&#10005; Exit fullscreen</button>
         </div>
+        <button id="fab-fire" type="button" aria-label="Fire projectile">FIRE</button>
         <canvas class="emscripten" id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
       </div>
     </main>
@@ -302,6 +388,24 @@
       </div>
       <div>Powered by C++20, Bullet Physics &amp; WebGL 2.0</div>
     </footer>
+
+    <div id="drawer" role="dialog" aria-label="Simulation controls">
+      <div class="d-head"><strong>Controls</strong><button type="button" onclick="toggleDrawer(false)">Done</button></div>
+      <div class="telemetry" id="tele">FPS -- &middot; bodies -- &middot; particles --</div>
+      <div class="actions">
+        <button type="button" class="primary" id="c-fire">Fire projectile</button>
+        <button type="button" id="c-wave">Pour wave (20)</button>
+        <button type="button" id="c-sparks">Spark burst</button>
+        <button type="button" id="c-clear">Clear sparks</button>
+      </div>
+      <div class="row"><label for="c-cascade">Continuous cascade</label><input type="checkbox" id="c-cascade"></div>
+      <div class="slider"><div class="top"><label for="c-rate">Spawn rate</label><span class="val" id="v-rate"></span></div>
+        <input type="range" id="c-rate" min="0" max="1000" step="1"></div>
+      <div class="slider"><div class="top"><label for="c-pool">Pool limit</label><span class="val" id="v-pool"></span></div>
+        <input type="range" id="c-pool" min="20" max="1000" step="10"></div>
+      <div class="row"><label for="c-imgui">Advanced (ImGui panels)</label><input type="checkbox" id="c-imgui"></div>
+      <div class="hint">Drag on the 3D view with one finger to look around. The ImGui panels hold every engine setting.</div>
+    </div>
 
     <div id="diag-panel" hidden>
       <div id="diag-bar">
@@ -447,6 +551,8 @@
         if (diag.statusTimer) { clearInterval(diag.statusTimer); diag.statusTimer = 0; }
         dlog('INFO', 'first frame presented after ' + elapsed() + 's');
         overlayElement.classList.add('hidden');
+        document.documentElement.classList.add('ready');
+        scheduleCanvasSync();
       }
 
       /* ------------------------------------------------------------------
@@ -557,19 +663,90 @@
        * ------------------------------------------------------------------ */
       var uiVisible = true;
       function toggleUi() {
-        if (!diag.firstDraw || typeof Module.ccall !== 'function') return;
-        uiVisible = !uiVisible;
-        try {
-          Module.ccall('droidgfx_set_ui_visible', null, ['number'], [uiVisible ? 1 : 0]);
-        } catch (e) {
-          dlog('WARN', 'toggle UI failed: ' + e);
-          uiVisible = !uiVisible;
-        }
-        var label = uiVisible ? 'Hide UI' : 'Show UI';
-        uiButton.textContent = label;
-        fsUiButton.textContent = label;
+        if (!engineCallsOk) return;
+        setImguiVisible(!uiVisible);
         dlog('INFO', 'UI ' + (uiVisible ? 'shown' : 'hidden'));
       }
+
+      /* ------------------------------------------------------------------
+       * Phone layout + touch controls drawer. The drawer drives the engine through the small C API exported
+       * from native/src/main.cc (droidgfx_*), the same state the ImGui panels edit.
+       * ------------------------------------------------------------------ */
+      var isMobile = window.droidApplyLayoutClasses();
+      var drawerElement = document.getElementById('drawer');
+      var engineCallsOk = false;
+      function eng(name, ret, types, args) {
+        if (!engineCallsOk || typeof Module.ccall !== 'function') return undefined;
+        try { return Module.ccall(name, ret, types || [], args || []); }
+        catch (e) { dlog('WARN', name + ' failed: ' + e); return undefined; }
+      }
+      function setImguiVisible(on) {
+        uiVisible = !!on;
+        eng('droidgfx_set_ui_visible', null, ['number'], [uiVisible ? 1 : 0]);
+        var label = uiVisible ? 'Hide UI' : 'Show UI';
+        uiButton.textContent = label;
+        if (!isMobile) fsUiButton.textContent = label;
+        document.getElementById('c-imgui').checked = uiVisible;
+      }
+      function updateLayoutMode() {
+        var m = window.droidApplyLayoutClasses();
+        if (m !== isMobile) {
+          isMobile = m;
+          dlog('INFO', 'layout: ' + (m ? 'phone' : 'desktop'));
+          // Desktop keeps the ImGui panels; the phone layout starts with them hidden.
+          if (engineCallsOk) setImguiVisible(!m);
+          if (!m) toggleDrawer(false);
+        }
+        fsUiButton.textContent = isMobile ? 'Controls' : (uiVisible ? 'Hide UI' : 'Show UI');
+      }
+
+      var SPAWN_MIN = 0.5, SPAWN_MAX = 400;   // ImGui slider range (logarithmic)
+      function rateToSlider(r) { return Math.round(1000 * Math.log(r / SPAWN_MIN) / Math.log(SPAWN_MAX / SPAWN_MIN)); }
+      function sliderToRate(v) { return SPAWN_MIN * Math.pow(SPAWN_MAX / SPAWN_MIN, v / 1000); }
+      var cRate = document.getElementById('c-rate'), cPool = document.getElementById('c-pool');
+      var cCascade = document.getElementById('c-cascade');
+      function readEngineState() {
+        if (!engineCallsOk || !eng('droidgfx_is_ready', 'number')) return;
+        var active = document.activeElement;
+        if (active !== cCascade) cCascade.checked = !!eng('droidgfx_get_cascade', 'number');
+        var rate = eng('droidgfx_get_spawn_rate', 'number');
+        if (active !== cRate) cRate.value = rateToSlider(rate);
+        document.getElementById('v-rate').textContent = rate.toFixed(1) + ' obj/s';
+        var pool = eng('droidgfx_get_pool_limit', 'number');
+        if (active !== cPool) cPool.value = pool;
+        document.getElementById('v-pool').textContent = pool + ' objs';
+        document.getElementById('c-imgui').checked = !!eng('droidgfx_get_ui_visible', 'number');
+        var fps = eng('droidgfx_get_fps', 'number') || 0;
+        document.getElementById('tele').textContent = 'FPS ' + Math.round(fps) + ' \u00b7 bodies ' +
+          eng('droidgfx_get_body_count', 'number') + ' \u00b7 particles ' + eng('droidgfx_get_particle_count', 'number');
+      }
+      var drawerTimer = 0;
+      function toggleDrawer(force) {
+        var open = (typeof force === 'boolean') ? force : !drawerElement.classList.contains('open');
+        drawerElement.classList.toggle('open', open);
+        clearInterval(drawerTimer);
+        if (open) { readEngineState(); drawerTimer = setInterval(readEngineState, 500); }
+      }
+      function bindTap(id, fn) {
+        document.getElementById(id).addEventListener('click', function(e) { e.preventDefault(); fn(); readEngineState(); });
+      }
+      bindTap('c-fire', function() { eng('droidgfx_fire'); });
+      bindTap('c-wave', function() { eng('droidgfx_pour_wave'); });
+      bindTap('c-sparks', function() { eng('droidgfx_spark_burst'); });
+      bindTap('c-clear', function() { eng('droidgfx_clear_particles'); });
+      // The floating Fire button reacts on touchstart so it is instant and never reaches the 3D view.
+      (function() {
+        var fab = document.getElementById('fab-fire');
+        fab.addEventListener('touchstart', function(e) { e.preventDefault(); e.stopPropagation(); eng('droidgfx_fire'); }, { passive: false });
+        fab.addEventListener('click', function(e) { e.preventDefault(); eng('droidgfx_fire'); });
+      })();
+      cCascade.addEventListener('change', function() { eng('droidgfx_set_cascade', null, ['number'], [cCascade.checked ? 1 : 0]); readEngineState(); });
+      cRate.addEventListener('input', function() { eng('droidgfx_set_spawn_rate', null, ['number'], [sliderToRate(+cRate.value)]); readEngineState(); });
+      cPool.addEventListener('input', function() { eng('droidgfx_set_pool_limit', null, ['number'], [+cPool.value]); readEngineState(); });
+      document.getElementById('c-imgui').addEventListener('change', function(e) {
+        setImguiVisible(e.target.checked);
+        if (e.target.checked) toggleDrawer(false);
+      });
 
       // Reload fetching a fresh copy of the page itself (the page is cached briefly by the host).
       function reloadFresh() {
@@ -596,7 +773,8 @@
 
       function updateFullscreenUi() {
         var on = diag.pseudoFs || !!nativeFullscreenElement();
-        fsButton.textContent = on ? 'Exit Fullscreen' : 'Fullscreen';
+        document.getElementById('fs-label').textContent = on ? 'Exit Fullscreen' : 'Fullscreen';
+        document.getElementById('fs-label-short').textContent = on ? 'Exit' : 'Full';
         fsControls.hidden = !on;
       }
 
@@ -604,20 +782,27 @@
       // Module.setCanvasSize goes through Emscripten's GLFW layer, which fires the window/framebuffer-size
       // callbacks, so the camera aspect and glViewport follow. Pixels are CSS pixels (not multiplied by
       // devicePixelRatio) because the engine maps pointer coordinates in CSS pixels to the window size.
+      //
+      // The drawing buffer itself is CSS size x devicePixelRatio (capped at 2, see preRun): Emscripten's GLFW
+      // (GLFW_SCALE_TO_MONITOR) scales only the framebuffer and pins the canvas CSS size, so measure the container.
+      var lastCanvasCss = '';
       function syncCanvasSize() {
         if (!diag.firstDraw || typeof Module.setCanvasSize !== 'function') return;
-        var r = canvasElement.getBoundingClientRect();
-        var w = Math.round(r.width), h = Math.round(r.height);
+        var w = viewportElement.clientWidth, h = viewportElement.clientHeight;
         if (w < 2 || h < 2) return;
-        if (canvasElement.width === w && canvasElement.height === h) return;
+        var key = w + 'x' + h + '@' + (window.devicePixelRatio || 1);
+        if (key === lastCanvasCss) return;
         try {
           Module.setCanvasSize(w, h);
-          dlog('INFO', 'canvas resized to ' + canvasElement.width + 'x' + canvasElement.height);
+          // GLFW can override the size (in native fullscreen it uses screen.*); then retry on the next event.
+          lastCanvasCss = (canvasElement.clientWidth === w && canvasElement.clientHeight === h) ? key : '';
+          dlog('INFO', 'canvas resized to ' + w + 'x' + h + ' CSS px, drawing buffer ' + canvasElement.width + 'x' + canvasElement.height);
         } catch (e) { dlog('WARN', 'canvas resize failed: ' + e); }
       }
       var resizeTimer = 0;
       function scheduleCanvasSync() {
         clearTimeout(resizeTimer);
+        updateLayoutMode();
         // iOS settles its toolbars/viewport a little after the event, so sync again shortly after.
         requestAnimationFrame(function() { requestAnimationFrame(syncCanvasSize); });
         resizeTimer = setTimeout(syncCanvasSize, 300);
@@ -664,7 +849,18 @@
        * Emscripten Module
        * ------------------------------------------------------------------ */
       var Module = {
-        preRun: [],
+        preRun: [function() {
+          // Render at devicePixelRatio but cap it at 2: crisp on phones without 9x the pixels on 3x screens.
+          if (typeof GLFW !== 'undefined' && GLFW.getDevicePixelRatio) {
+            GLFW.getDevicePixelRatio = function() { return Math.min(2, window.devicePixelRatio || 1); };
+          }
+        }],
+        onRuntimeInitialized: function() {
+          engineCallsOk = true;
+          // Phone layout: hide the ImGui panels before the first frame (the drawer has the main controls).
+          setImguiVisible(!isMobile);
+          updateLayoutMode();
+        },
         postRun: [],
         onAbort: function(what) { showFatal('The simulation engine stopped', String(what)); },
         print: (function() {
@@ -756,6 +952,38 @@
         reportProblem(/fetch|network/i.test(text) ? 'Could not download the simulation files' : 'Unhandled promise rejection', text);
       });
       dlog('INFO', 'page script ready');
+
+      // Stale-page guard. index.html is cached by the browser for a while (GitHub Pages: max-age=600, and iOS can
+      // restore an old tab). version.json is fetched uncached; if it names a different engine script than the one
+      // this page loads, reload once with a cache-busting URL. sessionStorage prevents any reload loop.
+      function checkForNewerBuild() {
+        var mine = null;
+        var scripts = document.getElementsByTagName('script');
+        for (var i = 0; i < scripts.length; i++) {
+          var m = /(droidgfxsim[\w.-]*\.js)(\?|$)/.exec(scripts[i].getAttribute('src') || '');
+          if (m) mine = m[1];
+        }
+        if (!mine || !window.fetch) return;
+        fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function(r) {
+          return r.ok ? r.json() : null;
+        }).then(function(v) {
+          if (!v || !v.script) return;
+          if (v.script === mine) { dlog('INFO', 'build ' + mine + ' is current'); return; }
+          var key = 'droidgfx-reloaded-for';
+          var already = null;
+          try { already = sessionStorage.getItem(key); } catch (e) { /* private mode */ }
+          if (already === v.script) {
+            dlog('WARN', 'page still loads ' + mine + ' after reloading for ' + v.script);
+            return;
+          }
+          try { sessionStorage.setItem(key, v.script); } catch (e) { return; /* no storage: never auto-reload */ }
+          dlog('INFO', 'newer build ' + v.script + ' deployed (page has ' + mine + '), reloading');
+          location.replace(location.pathname + '?v=' + encodeURIComponent(v.script.replace(/\.js$/, '')));
+        }).catch(function() { /* offline or no version.json: keep running */ });
+      }
+      // The engine <script> tag comes after this block, so look for it once the document is parsed.
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', checkForNewerBuild);
+      else checkForNewerBuild();
 </script>
     {{{ SCRIPT }}}
   </body>

@@ -47,6 +47,10 @@ if [ -f "${BUILD_DIR}/${WASM_BASENAME}.data" ]; then
     cp -f "${BUILD_DIR}/${WASM_BASENAME}.data" "${DIST_DIR}/"
 fi
 
+# The page fetches this (uncached) on load and reloads once if a newer build has been deployed since the
+# browser cached index.html.
+printf '{"script":"%s.js"}\n' "${WASM_BASENAME}" > "${DIST_DIR}/version.json"
+
 echo "=== Build Complete! ==="
 echo "Web assets successfully staged in: ${DIST_DIR}"
 echo "To test locally, run:"
