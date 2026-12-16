@@ -1,4 +1,5 @@
 <?xml version="1.0" ?>
+<skybox dir="skybox"/>
 <WavefrontFile filename="models.obj">
 	<!-- Heightmap Terrain -->
 	<Terrain name="Arena_Terrain" heightmap="terrain_heightmap.png" texture="terrain_diffuse.png"

@@ -1,4 +1,5 @@
 <?xml version="1.0" ?>
+<skybox dir="skybox"/>
 <!-- 500 dynamic rigid bodies falling simultaneously into hopper benchmark -->
 <WavefrontFile filename="models.obj">
 	<!-- Static Amphitheater Hopper Walls & Floor -->

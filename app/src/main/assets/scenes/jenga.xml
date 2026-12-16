@@ -1,4 +1,5 @@
 <?xml version="1.0" ?>
+<skybox dir="skybox"/>
 <!-- High-aspect block tower testing contact solver friction and stacking stability under gravity -->
 <WavefrontFile filename="test.obj">
 	<PhysicsNode name="Plane" mass="0.0">

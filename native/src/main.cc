@@ -112,6 +112,10 @@ static void syncSimulationPhysicsBackend(Simulation* simulation) {
 	}
 }
 
+// Set when a scene preset replaced the scene graph; the render loop then lets the renderer drop
+// GPU caches keyed by the destroyed scene nodes and upload the new scene's textures.
+static bool g_scene_reloaded = false;
+
 static bool loadScenePresetWithSync(int preset_index) {
 	if (!application) {
 		return false;
@@ -251,16 +255,16 @@ void keyboardFunc(GLFWwindow* window, int key, int scancode, int action, int mod
 				LOGI("Continuous Cascade Mode %s", application->cascade_mode_active ? "ENABLED" : "DISABLED");
 			}
 			if (key == GLFW_KEY_1 && action == GLFW_PRESS) {
-				if (loadScenePresetWithSync(0)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(0)) { syncVulkanSceneResources(); g_scene_reloaded = true; }
 			}
 			if (key == GLFW_KEY_2 && action == GLFW_PRESS) {
-				if (loadScenePresetWithSync(1)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(1)) { syncVulkanSceneResources(); g_scene_reloaded = true; }
 			}
 			if (key == GLFW_KEY_3 && action == GLFW_PRESS) {
-				if (loadScenePresetWithSync(2)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(2)) { syncVulkanSceneResources(); g_scene_reloaded = true; }
 			}
 			if (key == GLFW_KEY_4 && action == GLFW_PRESS) {
-				if (loadScenePresetWithSync(3)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(3)) { syncVulkanSceneResources(); g_scene_reloaded = true; }
 			}
 			if (key == GLFW_KEY_0 && action == GLFW_PRESS) {
 				delete application;
@@ -427,8 +431,16 @@ static void applyPendingControls(bool& reset_vk_cache, bool& switch_backend_requ
 	}
 	if (controls.preset_changed) {
 		controls.preset_changed = false;
-		if (loadScenePresetWithSync(controls.selected_preset)) {
+		// The combo lists "Default Scene" first, then the four presets, so combo index N is preset N-1.
+		// Passing the combo index straight through loaded the wrong preset and made "Stress Test"
+		// (index 4) an invalid preset index.
+		if (controls.selected_preset <= 0) {
+			// Same as the '0' key: drop the application so the default scene is rebuilt.
+			delete application;
+			application = nullptr;
+		} else if (application && loadScenePresetWithSync(controls.selected_preset - 1)) {
 			reset_vk_cache = true;
+			g_scene_reloaded = true;
 		}
 	}
 	if (application && application->camera &&
@@ -988,6 +1000,11 @@ int main(int argc, char** argv) {
 
 			if (!state.window) {
 				return false;
+			}
+
+			if (application && state.renderer && g_scene_reloaded) {
+				g_scene_reloaded = false;
+				state.renderer->onSceneReloaded(application->images);
 			}
 
 			if (application && state.renderer) {

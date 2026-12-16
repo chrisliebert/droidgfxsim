@@ -3,6 +3,10 @@
 #include "graphics/gl_code.h"
 #include "graphics/scene_graph.h"
 #include "graphics/gl3_renderer.h"
+#include "graphics/shader_manager.h"
+#include "graphics/camera.h"
+#include <memory>
+#include <string>
 
 #include <algorithm>
 #include <glm/gtc/matrix_inverse.hpp>
@@ -326,6 +330,21 @@ GL3SceneGraphRenderer::~GL3SceneGraphRenderer() {
 		glDeleteTextures(1, &pair.second);
 	}
 	texture_ids.clear();
+	if (skybox_texture) {
+		glDeleteTextures(1, &skybox_texture);
+		skybox_texture = 0;
+	}
+	if (skybox_vao) {
+		glDeleteVertexArrays(1, &skybox_vao);
+		skybox_vao = 0;
+	}
+	if (skybox_vbo) {
+		glDeleteBuffers(1, &skybox_vbo);
+		skybox_vbo = 0;
+	}
+	delete skybox_shader_manager; // deletes the skybox program it owns
+	skybox_shader_manager = nullptr;
+	skybox_program = 0;
 	if(default_texture_id) {
 		glDeleteTextures(1, &default_texture_id);
 		default_texture_id = 0;
@@ -376,6 +395,9 @@ void GL3SceneGraphRenderer::render(Node* node, Camera* camera) {
 
 	walk_render(node);
 
+	// Skybox after the opaque geometry, at the far plane (LEQUAL, no depth writes).
+	drawSkybox(camera);
+
 	glBindVertexArray(0);
 	glBindTexture(GL_TEXTURE_2D, 0);
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -385,4 +407,254 @@ void GL3SceneGraphRenderer::render(Node* node, Camera* camera) {
 
 IRenderer::RenderStats GL3SceneGraphRenderer::getRenderStats() const {
 	return render_stats;
+}
+
+// ---------------------------------------------------------------------------
+// Cubemap skybox (GL3 / GLES3 / WebGL2)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Unit cube, 36 vertices, positions only. Winding does not matter (face culling is off).
+const float kSkyboxCubeVertices[] = {
+	-1.f,  1.f, -1.f,  -1.f, -1.f, -1.f,   1.f, -1.f, -1.f,
+	 1.f, -1.f, -1.f,   1.f,  1.f, -1.f,  -1.f,  1.f, -1.f,
+
+	-1.f, -1.f,  1.f,  -1.f, -1.f, -1.f,  -1.f,  1.f, -1.f,
+	-1.f,  1.f, -1.f,  -1.f,  1.f,  1.f,  -1.f, -1.f,  1.f,
+
+	 1.f, -1.f, -1.f,   1.f, -1.f,  1.f,   1.f,  1.f,  1.f,
+	 1.f,  1.f,  1.f,   1.f,  1.f, -1.f,   1.f, -1.f, -1.f,
+
+	-1.f, -1.f,  1.f,  -1.f,  1.f,  1.f,   1.f,  1.f,  1.f,
+	 1.f,  1.f,  1.f,   1.f, -1.f,  1.f,  -1.f, -1.f,  1.f,
+
+	-1.f,  1.f, -1.f,   1.f,  1.f, -1.f,   1.f,  1.f,  1.f,
+	 1.f,  1.f,  1.f,  -1.f,  1.f,  1.f,  -1.f,  1.f, -1.f,
+
+	-1.f, -1.f, -1.f,  -1.f, -1.f,  1.f,   1.f, -1.f, -1.f,
+	 1.f, -1.f, -1.f,  -1.f, -1.f,  1.f,   1.f, -1.f,  1.f
+};
+
+const char* kSkyboxFaceNames[6] = { "px", "nx", "py", "ny", "pz", "nz" };
+const char* kSkyboxFaceExtensions[3] = { ".jpg", ".png", ".jpeg" };
+
+const char* kFallbackSkyboxVertexShader =
+	"#version 300 es\n"
+	"layout(location = 0) in vec3 vPosition;\n"
+	"uniform mat4 projection;\n"
+	"uniform mat4 viewRot;\n"
+	"out vec3 texcoord;\n"
+	"void main() {\n"
+	"    texcoord = vPosition;\n"
+	"    vec4 pos = projection * viewRot * vec4(vPosition, 1.0);\n"
+	"    gl_Position = pos.xyww;\n"
+	"}\n";
+
+const char* kFallbackSkyboxFragmentShader =
+	"#version 300 es\n"
+	"precision mediump float;\n"
+	"in vec3 texcoord;\n"
+	"uniform samplerCube skybox;\n"
+	"out vec4 color;\n"
+	"void main() {\n"
+	"    color = vec4(texture(skybox, texcoord).rgb, 1.0);\n"
+	"}\n";
+
+} // namespace
+
+void GL3SceneGraphRenderer::setSkyboxDirectory(const std::string& dir) {
+	skybox_dir = dir;
+}
+
+void GL3SceneGraphRenderer::setSkyboxAssetManager(AssetManager* mgr) {
+	skybox_asset_manager = mgr;
+}
+
+void GL3SceneGraphRenderer::ensureSkyboxResources() {
+	if (skybox_program == 0 && !skybox_program_failed) {
+		if (!skybox_shader_manager) {
+			skybox_shader_manager = new ShaderManager(skybox_asset_manager);
+		}
+		skybox_program = skybox_shader_manager->loadProgram(
+			"skybox", "shaders/skybox.vert", "shaders/skybox.frag",
+			kFallbackSkyboxVertexShader, kFallbackSkyboxFragmentShader);
+		if (skybox_program == 0) {
+			skybox_program_failed = true;
+			LOGE("Skybox: failed to create skybox shader program");
+			return;
+		}
+		skybox_projection_loc = glGetUniformLocation(skybox_program, "projection");
+		skybox_viewrot_loc = glGetUniformLocation(skybox_program, "viewRot");
+		skybox_sampler_loc = glGetUniformLocation(skybox_program, "skybox");
+	}
+	if (skybox_vao == 0) {
+		glGenVertexArrays(1, &skybox_vao);
+		glGenBuffers(1, &skybox_vbo);
+		glBindVertexArray(skybox_vao);
+		glBindBuffer(GL_ARRAY_BUFFER, skybox_vbo);
+		glBufferData(GL_ARRAY_BUFFER, sizeof(kSkyboxCubeVertices), kSkyboxCubeVertices, GL_STATIC_DRAW);
+		glEnableVertexAttribArray(0);
+		glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), BUFFER_OFFSET(0));
+		glBindVertexArray(0);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+	}
+}
+
+bool GL3SceneGraphRenderer::loadSkyboxCubemap(const std::string& dir) {
+	if (skybox_texture != 0) {
+		glDeleteTextures(1, &skybox_texture);
+		skybox_texture = 0;
+	}
+	skybox_loaded_dir = dir;
+
+	AssetManager* mgr = skybox_asset_manager;
+#if !defined(__ANDROID__)
+	std::unique_ptr<AssetManager> owned;
+	if (!mgr) {
+		owned.reset(new AssetManager());
+		mgr = owned.get();
+	}
+#endif
+	if (!mgr) {
+		LOGE("Skybox: no asset manager available to load '%s'", dir.c_str());
+		return false;
+	}
+
+	GLuint tex = 0;
+	glGenTextures(1, &tex);
+	glBindTexture(GL_TEXTURE_CUBE_MAP, tex);
+	bool ok = true;
+	for (int face = 0; face < 6 && ok; ++face) {
+		Image* img = nullptr;
+		for (const char* ext : kSkyboxFaceExtensions) {
+			const std::string path = dir + "/" + kSkyboxFaceNames[face] + ext;
+			Image* candidate = new Image(path.c_str(), mgr);
+			if (candidate->data != nullptr && candidate->w > 0 && candidate->h > 0) {
+				img = candidate;
+				break;
+			}
+			delete candidate;
+		}
+		if (!img) {
+			LOGE("Skybox: missing cubemap face '%s/%s(.jpg|.png)'", dir.c_str(), kSkyboxFaceNames[face]);
+			ok = false;
+			break;
+		}
+		GLenum format = GL_RGB;
+		if (img->comp == 4) format = GL_RGBA;
+		else if (img->comp == 1) format = GL_RED;
+		glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, static_cast<GLint>(format),
+		             img->w, img->h, 0, format, GL_UNSIGNED_BYTE, img->data);
+		delete img;
+	}
+
+	if (!ok) {
+		glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+		glDeleteTextures(1, &tex);
+		return false;
+	}
+
+	// No mipmaps; clamp on S, T and R to avoid seams at face edges.
+	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+	glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+
+	skybox_texture = tex;
+	LOGI("Skybox: loaded cubemap from '%s'", dir.c_str());
+	return true;
+}
+
+void GL3SceneGraphRenderer::drawSkybox(Camera* camera) {
+	if (skybox_dir.empty() || camera == nullptr) {
+		return;
+	}
+	// Never draw the sky into an off-screen framebuffer (e.g. a shadow-map depth pass).
+	GLint bound_fbo = 0;
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound_fbo);
+	if (bound_fbo != 0) {
+		return;
+	}
+
+	if (skybox_loaded_dir != skybox_dir) {
+		loadSkyboxCubemap(skybox_dir);
+	}
+	if (skybox_texture == 0) {
+		return; // faces missing: keep the plain clear colour
+	}
+	ensureSkyboxResources();
+	if (skybox_program == 0 || skybox_vao == 0) {
+		return;
+	}
+
+	// Save state we change.
+	GLint prev_program = 0, prev_vao = 0, prev_depth_func = GL_LESS, prev_active_tex = GL_TEXTURE0;
+	glGetIntegerv(GL_CURRENT_PROGRAM, &prev_program);
+	glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
+	glGetIntegerv(GL_DEPTH_FUNC, &prev_depth_func);
+	glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active_tex);
+	GLboolean depth_mask = GL_TRUE;
+	glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask);
+	const GLboolean cull_enabled = glIsEnabled(GL_CULL_FACE);
+	const GLboolean depth_enabled = glIsEnabled(GL_DEPTH_TEST);
+
+	glEnable(GL_DEPTH_TEST);
+	glDepthFunc(GL_LEQUAL);
+	glDepthMask(GL_FALSE);
+	if (cull_enabled) glDisable(GL_CULL_FACE);
+
+	// Strip translation: rotation-only view so the sky stays centred on the camera.
+	const glm::mat4 view_rot = glm::mat4(glm::mat3(camera->modelview_matrix));
+
+	glUseProgram(skybox_program);
+	if (skybox_projection_loc >= 0) {
+		glUniformMatrix4fv(skybox_projection_loc, 1, GL_FALSE, glm::value_ptr(camera->projection_matrix));
+	}
+	if (skybox_viewrot_loc >= 0) {
+		glUniformMatrix4fv(skybox_viewrot_loc, 1, GL_FALSE, glm::value_ptr(view_rot));
+	}
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_CUBE_MAP, skybox_texture);
+	glBindTexture(GL_TEXTURE_CUBE_MAP, skybox_texture);
+	if (skybox_sampler_loc >= 0) {
+		glUniform1i(skybox_sampler_loc, 0);
+	}
+
+	glBindVertexArray(skybox_vao);
+	glDrawArrays(GL_TRIANGLES, 0, 36);
+	glBindVertexArray(static_cast<GLuint>(prev_vao));
+
+	glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+	glActiveTexture(static_cast<GLenum>(prev_active_tex));
+
+	// Restore depth state.
+	glDepthMask(depth_mask);
+	glDepthFunc(static_cast<GLenum>(prev_depth_func));
+	if (!depth_enabled) glDisable(GL_DEPTH_TEST);
+	if (cull_enabled) glEnable(GL_CULL_FACE);
+	glUseProgram(static_cast<GLuint>(prev_program));
+}
+
+void GL3SceneGraphRenderer::onSceneReloaded(std::map<std::string, Image*>& images) {
+	// The previous scene's nodes were destroyed; drop buffers cached under their (reusable) addresses.
+	for (auto& pair : vaos) glDeleteVertexArrays(1, &pair.second);
+	vaos.clear();
+	for (auto& pair : vbos) glDeleteBuffers(1, &pair.second);
+	vbos.clear();
+	for (auto& pair : ibos) glDeleteBuffers(1, &pair.second);
+	ibos.clear();
+
+	// Upload textures of the new scene that are not on the GPU yet (same ownership rules as the constructor).
+	for (auto it = images.begin(); it != images.end(); ++it) {
+		if (it->second && texture_ids.find(it->first) == texture_ids.end()) {
+			texture_ids.insert(std::make_pair(it->first, it->second->loadTexture()));
+		}
+		delete it->second;
+		it->second = nullptr;
+	}
+	images.clear();
+	glBindVertexArray(0);
 }

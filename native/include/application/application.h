@@ -40,6 +40,8 @@ public:
 	int current_preset_index;
 
 	AssetManager* asset_manager;
+	// From <skybox dir="..."/> in the scene XML; empty when the scene has no skybox.
+	std::string skybox_dir;
 #if defined(__ANDROID__)
 	Application(AAssetManager* asset_manager);
 #else
@@ -57,6 +59,8 @@ public:
 
 	void render(IRenderer* renderer) {
 		if (renderer && scenegraph_root && camera) {
+			renderer->setSkyboxAssetManager(asset_manager);
+			renderer->setSkyboxDirectory(skybox_dir);
 			renderer->render(scenegraph_root, camera);
 		}
 	}

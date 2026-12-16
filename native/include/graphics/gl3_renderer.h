@@ -9,6 +9,9 @@
 #include <map>
 #include <string>
 
+class AssetManager;
+class ShaderManager;
+
 using namespace scenegraph;
 
 class GL3SceneGraphRenderer : public IRenderer {
@@ -30,6 +33,24 @@ protected:
 	glm::mat4 frame_modelview;
 	RenderStats render_stats;
 
+	// Cubemap skybox
+	AssetManager* skybox_asset_manager = nullptr;
+	std::string skybox_dir;          // requested directory (empty = no skybox)
+	std::string skybox_loaded_dir;   // directory currently uploaded to skybox_texture
+	GLuint skybox_texture = 0;
+	GLuint skybox_program = 0;
+	GLuint skybox_vao = 0;
+	GLuint skybox_vbo = 0;
+	GLint skybox_projection_loc = -1;
+	GLint skybox_viewrot_loc = -1;
+	GLint skybox_sampler_loc = -1;
+	bool skybox_program_failed = false;
+	ShaderManager* skybox_shader_manager = nullptr;
+
+	void ensureSkyboxResources();
+	bool loadSkyboxCubemap(const std::string& dir);
+	void drawSkybox(Camera* camera);
+
 	void uploadModelUniforms(const glm::mat4& model);
 	bool isSphereVisible(const GeometryNode* geometry_node) const;
 	void walk_init_buffers(Node* node);
@@ -39,6 +60,9 @@ public:
 	GL3SceneGraphRenderer(std::map<std::string, Image*>& texture_names);
 	virtual ~GL3SceneGraphRenderer() override;
 	virtual void render(Node* node, Camera* camera) override;
+	virtual void setSkyboxDirectory(const std::string& dir) override;
+	virtual void setSkyboxAssetManager(AssetManager* mgr) override;
+	virtual void onSceneReloaded(std::map<std::string, Image*>& images) override;
 	virtual RenderStats getRenderStats() const override;
 };
 

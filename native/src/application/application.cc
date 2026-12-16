@@ -109,6 +109,7 @@ Application::Application() {
     spawner = nullptr;
     debug_drawer = nullptr;
     current_preset_index = -1;
+    skybox_dir.clear();
     cascade_mode_active = true;
     cascade_timer = 0.0f;
     cascade_interval = 0.35f;
@@ -185,7 +186,18 @@ void Application::parseXMLNode(rapidxml::xml_node<>* my_xml_node,
 		scenegraph::Node* scene_node) {
 	for (rapidxml::xml_node<>* node = my_xml_node; node; node = node->next_sibling()) {
 		std::string name(node->name() ? node->name() : "");
-		if (0 == std::string("WavefrontFile").compare(name)) {
+		if (0 == std::string("skybox").compare(name) || 0 == std::string("Skybox").compare(name)) {
+			std::string dir("skybox");
+			for (rapidxml::xml_attribute<>* attr = node->first_attribute();
+					attr; attr = attr->next_attribute()) {
+				if (attr->name() && 0 == std::string("dir").compare(attr->name()) && attr->value() && attr->value()[0]) {
+					dir = attr->value();
+				}
+			}
+			while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
+			skybox_dir = dir;
+			LOGI("Skybox: scene requests cubemap faces from '%s'", skybox_dir.c_str());
+		} else if (0 == std::string("WavefrontFile").compare(name)) {
 			for (rapidxml::xml_attribute<> *attr = node->first_attribute();
 					attr; attr = attr->next_attribute()) {
 				if (0 == std::string("filename").compare(attr->name())) {
@@ -292,6 +304,7 @@ scenegraph::Node* Application::loadXML(const char* xml_filename) {
     	return nullptr;
     }
 	doc->parse<0>(config_file_contents);
+	skybox_dir.clear(); // a scene without <skybox/> falls back to the plain clear colour
 	scenegraph::Node* root = parseXML(*doc);
 	delete[] config_file_contents;
 	config_file_contents = nullptr;
