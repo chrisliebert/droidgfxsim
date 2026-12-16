@@ -84,4 +84,11 @@ public:
     bool isInitialized() const { return initialized; }
 };
 
+// Runtime shadows on/off toggle, shared by the web controls drawer (sim_set_shadows_enabled /
+// sim_get_shadows_enabled), the ImGui "Shadows" checkbox and the renderers.
+namespace droidgfxsim {
+bool shadowsEnabled();
+void setShadowsEnabled(bool enabled);
+}
+
 #endif // _SHADOW_MAP_H_

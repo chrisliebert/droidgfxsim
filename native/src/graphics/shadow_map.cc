@@ -148,6 +148,10 @@ void ShadowMap::beginDepthPass(
 }
 
 void ShadowMap::beginDepthPass() {
+    // Runtime toggle: skip the shadow-map depth pass entirely when shadows are off.
+    if (!droidgfxsim::shadowsEnabled()) {
+        return;
+    }
     if (!initialized) {
         init(shadow_width, shadow_height);
     }
@@ -196,3 +200,20 @@ void ShadowMap::setModelMatrix(const glm::mat4& model) {
         glUniformMatrix4fv(model_matrix_location, 1, GL_FALSE, glm::value_ptr(model));
     }
 }
+
+namespace droidgfxsim {
+namespace {
+bool g_shadows_enabled = true;
+}
+
+bool shadowsEnabled() {
+    return g_shadows_enabled;
+}
+
+void setShadowsEnabled(bool enabled) {
+    if (g_shadows_enabled != enabled) {
+        LOGI("Shadows %s", enabled ? "ENABLED" : "DISABLED");
+    }
+    g_shadows_enabled = enabled;
+}
+} // namespace droidgfxsim

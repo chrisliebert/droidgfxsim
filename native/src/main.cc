@@ -20,6 +20,7 @@
 #include "graphics/gl3_renderer.h"
 #include "graphics/particle_system.h"
 #include "graphics/imgui_overlay.h"
+#include "graphics/shadow_map.h"
 #include "physics/raycast_picker.h"
 #include "physics/projectile_spawner.h"
 #include <imgui.h>
@@ -643,6 +644,8 @@ EMSCRIPTEN_KEEPALIVE void droidgfx_clear_particles() { particle_system.clear(); 
 EMSCRIPTEN_KEEPALIVE double droidgfx_get_fps() { return g_last_frame_time > 0.0001 ? 1.0 / g_last_frame_time : 0.0; }
 EMSCRIPTEN_KEEPALIVE int droidgfx_get_body_count() { return application ? application->getRigidBodyCount() : 0; }
 EMSCRIPTEN_KEEPALIVE int droidgfx_get_particle_count() { return static_cast<int>(particle_system.getActiveCount()); }
+EMSCRIPTEN_KEEPALIVE void sim_set_shadows_enabled(int on) { droidgfxsim::setShadowsEnabled(on != 0); }
+EMSCRIPTEN_KEEPALIVE int sim_get_shadows_enabled() { return droidgfxsim::shadowsEnabled() ? 1 : 0; }
 }
 #endif
 
