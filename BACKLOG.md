@@ -1396,6 +1396,19 @@ Demonstrating both **Android NDK** and **iOS native C++20** in a single engine p
 
 ---
 
+### T159: Shadow Mapping in the GL3 / WebGL2 Renderer (Lane L2)
+The runtime shadows toggle from PR #4 (`droidgfxsim::shadowsEnabled()`, `sim_set_shadows_enabled`, the drawer and ImGui checkboxes) works, but the GL3 path that the web build uses never runs a shadow depth pass or samples a shadow map, so toggling it changes nothing on screen.
+- Add the directional shadow depth pass to `gl3_renderer` using `shadow_map`, and sample it in the GL3 lit shader with PCF.
+- Skip the depth pass and the shadow sampling when `droidgfxsim::shadowsEnabled()` is false, so a stale shadow map is never read.
+- Leave the skybox out of the shadow pass.
+- Measure frame time on a real GPU and phone with shadows on and off.
+
+### T160: Android & iOS Verification of the Preset Fix, Skybox and Shadows Toggle (Lane L4)
+PR #4 was only tested in the web build.
+- Build the APK and run it on an Android device or emulator. Load every scene preset, then confirm the skybox renders behind the scene and the ImGui shadows checkbox works.
+- Build for iOS on a Mac with Xcode and run it in the iOS Simulator or on a signed device, with the same checks.
+- Confirm the skybox face textures are packaged as assets on both platforms.
+
 ## PhD Review Board Defense & Academic Remediation Synthesis
 
 ### 1. Differential Geometry & Topological Invariance
