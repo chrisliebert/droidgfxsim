@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <limits>
 #include <cmath>
+#include <memory>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -42,9 +43,13 @@ struct FrameUBO {
     glm::vec4 shadowParams;   // x: 1 when the shadow map was rendered this frame
 };
 
-// Embedded SPIR-V (kVertexShaderSpv, kFragmentShaderSpv, kShadowDepthVertexShaderSpv) comes from
-// vulkan_shaders_spv.h, generated from native/src/graphics/vulkan_shaders/ by
-// tools/compile_vulkan_shaders.sh.
+// Embedded SPIR-V (kVertexShaderSpv, kFragmentShaderSpv, kShadowDepthVertexShaderSpv,
+// kSkyboxVertexShaderSpv, kSkyboxFragmentShaderSpv) comes from vulkan_shaders_spv.h, generated
+// from native/src/graphics/vulkan_shaders/ by tools/compile_vulkan_shaders.sh.
+
+// Same face order as GL3SceneGraphRenderer::loadSkyboxCubemap (GL_TEXTURE_CUBE_MAP_POSITIVE_X + i).
+const char* kSkyboxFaceNames[6] = { "px", "nx", "py", "ny", "pz", "nz" };
+const char* kSkyboxFaceExtensions[3] = { ".jpg", ".png", ".jpeg" };
 
 const glm::vec3 kLightWorld(22.0f, 44.0f, 28.0f);
 
@@ -686,6 +691,14 @@ void VulkanRenderer::onResize(int width, int height) {
         return;
     }
     framebufferResized = true;
+}
+
+void VulkanRenderer::setSkyboxDirectory(const std::string& dir) {
+    skyboxDir = dir;
+}
+
+void VulkanRenderer::setSkyboxAssetManager(AssetManager* mgr) {
+    skyboxAssetManager = mgr;
 }
 
 void VulkanRenderer::setVSync(bool enabled) {
@@ -1465,6 +1478,160 @@ bool VulkanRenderer::createGraphicsPipeline() {
 #endif
 }
 
+bool VulkanRenderer::createSkyboxPipeline() {
+#if defined(DROIDGFXSIM_HAS_VULKAN)
+    if (device == VK_NULL_HANDLE || renderPass == VK_NULL_HANDLE) {
+        return false;
+    }
+
+    VkDescriptorSetLayoutBinding binding{};
+    binding.binding = 0;
+    binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    binding.descriptorCount = 1;
+    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+    VkDescriptorSetLayoutCreateInfo setInfo{};
+    setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    setInfo.bindingCount = 1;
+    setInfo.pBindings = &binding;
+    VkResult res = vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &skyboxSetLayout);
+    if (res != VK_SUCCESS) {
+        LOGE("Failed to create skybox descriptor set layout (VkResult %d)", res);
+        skyboxSetLayout = VK_NULL_HANDLE;
+        return false;
+    }
+
+    VkPushConstantRange pushRange{};
+    pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    pushRange.offset = 0;
+    pushRange.size = static_cast<uint32_t>(sizeof(glm::mat4));
+
+    VkPipelineLayoutCreateInfo layoutInfo{};
+    layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.setLayoutCount = 1;
+    layoutInfo.pSetLayouts = &skyboxSetLayout;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &pushRange;
+    res = vkCreatePipelineLayout(device, &layoutInfo, nullptr, &skyboxPipelineLayout);
+    if (res != VK_SUCCESS) {
+        LOGE("Failed to create skybox pipeline layout (VkResult %d)", res);
+        skyboxPipelineLayout = VK_NULL_HANDLE;
+        return false;
+    }
+
+    VkShaderModuleCreateInfo vertModuleInfo{};
+    vertModuleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    vertModuleInfo.codeSize = sizeof(kSkyboxVertexShaderSpv);
+    vertModuleInfo.pCode = kSkyboxVertexShaderSpv;
+    VkShaderModule vertModule = VK_NULL_HANDLE;
+    res = vkCreateShaderModule(device, &vertModuleInfo, nullptr, &vertModule);
+    if (res != VK_SUCCESS) {
+        LOGE("Failed to create skybox vertex shader module (VkResult %d)", res);
+        return false;
+    }
+
+    VkShaderModuleCreateInfo fragModuleInfo{};
+    fragModuleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    fragModuleInfo.codeSize = sizeof(kSkyboxFragmentShaderSpv);
+    fragModuleInfo.pCode = kSkyboxFragmentShaderSpv;
+    VkShaderModule fragModule = VK_NULL_HANDLE;
+    res = vkCreateShaderModule(device, &fragModuleInfo, nullptr, &fragModule);
+    if (res != VK_SUCCESS) {
+        LOGE("Failed to create skybox fragment shader module (VkResult %d)", res);
+        vkDestroyShaderModule(device, vertModule, nullptr);
+        return false;
+    }
+
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vertModule;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = fragModule;
+    stages[1].pName = "main";
+
+    VkPipelineVertexInputStateCreateInfo vertexInput{};
+    vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+
+    VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
+    inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+    const VkDynamicState dynamicStates[] = {
+        VK_DYNAMIC_STATE_VIEWPORT,
+        VK_DYNAMIC_STATE_SCISSOR
+    };
+    VkPipelineDynamicStateCreateInfo dynamicState{};
+    dynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynamicState.dynamicStateCount = 2;
+    dynamicState.pDynamicStates = dynamicStates;
+
+    VkPipelineViewportStateCreateInfo viewportState{};
+    viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    viewportState.viewportCount = 1;
+    viewportState.scissorCount = 1;
+
+    VkPipelineRasterizationStateCreateInfo rasterizer{};
+    rasterizer.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
+    rasterizer.cullMode = VK_CULL_MODE_NONE;
+    rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rasterizer.lineWidth = 1.0f;
+
+    VkPipelineMultisampleStateCreateInfo multisampling{};
+    multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+    // Same test as GL3 drawSkybox: LEQUAL against a depth just inside the far plane, no depth writes.
+    VkPipelineDepthStencilStateCreateInfo depthStencil{};
+    depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    depthStencil.depthTestEnable = VK_TRUE;
+    depthStencil.depthWriteEnable = VK_FALSE;
+    depthStencil.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+
+    VkPipelineColorBlendAttachmentState colorBlendAttachment{};
+    colorBlendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+
+    VkPipelineColorBlendStateCreateInfo colorBlending{};
+    colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    colorBlending.attachmentCount = 1;
+    colorBlending.pAttachments = &colorBlendAttachment;
+
+    VkGraphicsPipelineCreateInfo pipelineInfo{};
+    pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    pipelineInfo.stageCount = 2;
+    pipelineInfo.pStages = stages;
+    pipelineInfo.pVertexInputState = &vertexInput;
+    pipelineInfo.pInputAssemblyState = &inputAssembly;
+    pipelineInfo.pViewportState = &viewportState;
+    pipelineInfo.pRasterizationState = &rasterizer;
+    pipelineInfo.pMultisampleState = &multisampling;
+    pipelineInfo.pDepthStencilState = &depthStencil;
+    pipelineInfo.pColorBlendState = &colorBlending;
+    pipelineInfo.pDynamicState = &dynamicState;
+    pipelineInfo.layout = skyboxPipelineLayout;
+    pipelineInfo.renderPass = renderPass;
+    pipelineInfo.subpass = 0;
+
+    res = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &skyboxPipeline);
+    vkDestroyShaderModule(device, vertModule, nullptr);
+    vkDestroyShaderModule(device, fragModule, nullptr);
+    if (res != VK_SUCCESS) {
+        LOGE("Failed to create skybox pipeline (VkResult %d)", res);
+        skyboxPipeline = VK_NULL_HANDLE;
+        return false;
+    }
+
+    LOGI("Vulkan skybox pipeline created");
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool VulkanRenderer::createFramebuffers() {
 #if defined(DROIDGFXSIM_HAS_VULKAN)
     swapChainFramebuffers.resize(swapChainImageViews.size());
@@ -1760,6 +1927,10 @@ bool VulkanRenderer::init(GLFWwindow* win) {
         cleanup();
         return false;
     }
+    if (!createSkyboxPipeline()) {
+        // Shadows and the scene pass still run; missing faces keep the fog clear colour.
+        LOGI("Vulkan skybox unavailable; background stays the clear colour");
+    }
     if (!createFramebuffers()) {
         LOGE("Vulkan initialization failed at createFramebuffers");
         cleanup();
@@ -1822,6 +1993,7 @@ void VulkanRenderer::cleanup() {
             destroyTextureResource(pair.second);
         }
         textures.clear();
+        destroySkyboxTexture();
         destroyShadowResources();
         destroyTextureResource(defaultTexture);
 
@@ -1841,6 +2013,7 @@ void VulkanRenderer::cleanup() {
         if (descriptorPool != VK_NULL_HANDLE) {
             vkDestroyDescriptorPool(device, descriptorPool, nullptr);
             descriptorPool = VK_NULL_HANDLE;
+            skyboxDescriptorSet = VK_NULL_HANDLE;
         }
 
         if (imageAvailableSemaphore != VK_NULL_HANDLE) {
@@ -1871,9 +2044,17 @@ void VulkanRenderer::cleanup() {
             vkDestroyPipeline(device, graphicsPipelineNoShadows, nullptr);
             graphicsPipelineNoShadows = VK_NULL_HANDLE;
         }
+        if (skyboxPipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, skyboxPipeline, nullptr);
+            skyboxPipeline = VK_NULL_HANDLE;
+        }
         if (pipelineLayout != VK_NULL_HANDLE) {
             vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
             pipelineLayout = VK_NULL_HANDLE;
+        }
+        if (skyboxPipelineLayout != VK_NULL_HANDLE) {
+            vkDestroyPipelineLayout(device, skyboxPipelineLayout, nullptr);
+            skyboxPipelineLayout = VK_NULL_HANDLE;
         }
         if (descriptorSetLayout != VK_NULL_HANDLE) {
             vkDestroyDescriptorSetLayout(device, descriptorSetLayout, nullptr);
@@ -1882,6 +2063,10 @@ void VulkanRenderer::cleanup() {
         if (shadowSetLayout != VK_NULL_HANDLE) {
             vkDestroyDescriptorSetLayout(device, shadowSetLayout, nullptr);
             shadowSetLayout = VK_NULL_HANDLE;
+        }
+        if (skyboxSetLayout != VK_NULL_HANDLE) {
+            vkDestroyDescriptorSetLayout(device, skyboxSetLayout, nullptr);
+            skyboxSetLayout = VK_NULL_HANDLE;
         }
         if (renderPass != VK_NULL_HANDLE) {
             vkDestroyRenderPass(device, renderPass, nullptr);
@@ -2353,6 +2538,349 @@ void VulkanRenderer::recordNodeDraw(VkCommandBuffer cmd, scenegraph::Node* node,
 #endif
 }
 
+void VulkanRenderer::destroySkyboxTexture() {
+#if defined(DROIDGFXSIM_HAS_VULKAN)
+    if (device != VK_NULL_HANDLE) {
+        if (skyboxSampler != VK_NULL_HANDLE) {
+            vkDestroySampler(device, skyboxSampler, nullptr);
+        }
+        if (skyboxImageView != VK_NULL_HANDLE) {
+            vkDestroyImageView(device, skyboxImageView, nullptr);
+        }
+        if (skyboxImage != VK_NULL_HANDLE) {
+            vkDestroyImage(device, skyboxImage, nullptr);
+        }
+        if (skyboxImageMemory != VK_NULL_HANDLE) {
+            vkFreeMemory(device, skyboxImageMemory, nullptr);
+        }
+    }
+#endif
+    skyboxSampler = VK_NULL_HANDLE;
+    skyboxImageView = VK_NULL_HANDLE;
+    skyboxImage = VK_NULL_HANDLE;
+    skyboxImageMemory = VK_NULL_HANDLE;
+    skyboxReady = false;
+    skyboxLoadedDir.clear();
+}
+
+bool VulkanRenderer::loadSkyboxCubemap(const std::string& dir) {
+#if !defined(DROIDGFXSIM_HAS_VULKAN)
+    (void)dir;
+    return false;
+#else
+    skyboxLoadedDir = dir;
+    skyboxReady = false;
+    if (device == VK_NULL_HANDLE || commandPool == VK_NULL_HANDLE || descriptorPool == VK_NULL_HANDLE ||
+        skyboxSetLayout == VK_NULL_HANDLE) {
+        LOGE("Skybox: Vulkan device is not ready to load '%s'", dir.c_str());
+        return false;
+    }
+
+    AssetManager* mgr = skyboxAssetManager;
+#if !defined(__ANDROID__)
+    std::unique_ptr<AssetManager> owned;
+    if (!mgr) {
+        owned.reset(new AssetManager());
+        mgr = owned.get();
+    }
+#endif
+    if (!mgr) {
+        LOGE("Skybox: no asset manager available to load '%s'", dir.c_str());
+        return false;
+    }
+
+    struct Face {
+        int w = 0;
+        int h = 0;
+        std::vector<unsigned char> rgba;
+    };
+    Face faces[6];
+    for (int face = 0; face < 6; ++face) {
+        bool found = false;
+        for (const char* ext : kSkyboxFaceExtensions) {
+            const std::string path = dir + "/" + kSkyboxFaceNames[face] + ext;
+            Image img(path.c_str(), mgr);
+            if (img.data == nullptr || img.w <= 0 || img.h <= 0) {
+                continue;
+            }
+            const size_t pixels = static_cast<size_t>(img.w) * static_cast<size_t>(img.h);
+            faces[face].w = img.w;
+            faces[face].h = img.h;
+            faces[face].rgba.assign(pixels * 4u, 255);
+            if (img.comp == 4) {
+                std::memcpy(faces[face].rgba.data(), img.data, pixels * 4u);
+            } else if (img.comp == 3) {
+                for (size_t i = 0; i < pixels; ++i) {
+                    faces[face].rgba[i * 4u + 0] = img.data[i * 3u + 0];
+                    faces[face].rgba[i * 4u + 1] = img.data[i * 3u + 1];
+                    faces[face].rgba[i * 4u + 2] = img.data[i * 3u + 2];
+                }
+            } else if (img.comp == 2) {
+                for (size_t i = 0; i < pixels; ++i) {
+                    const unsigned char v = img.data[i * 2u];
+                    faces[face].rgba[i * 4u + 0] = v;
+                    faces[face].rgba[i * 4u + 1] = v;
+                    faces[face].rgba[i * 4u + 2] = v;
+                    faces[face].rgba[i * 4u + 3] = img.data[i * 2u + 1];
+                }
+            } else if (img.comp == 1) {
+                for (size_t i = 0; i < pixels; ++i) {
+                    const unsigned char v = img.data[i];
+                    faces[face].rgba[i * 4u + 0] = v;
+                    faces[face].rgba[i * 4u + 1] = v;
+                    faces[face].rgba[i * 4u + 2] = v;
+                }
+            }
+            found = true;
+            break;
+        }
+        if (!found) {
+            LOGE("Skybox: missing cubemap face '%s/%s(.jpg|.png)'", dir.c_str(), kSkyboxFaceNames[face]);
+            return false;
+        }
+    }
+
+    const int width = faces[0].w;
+    const int height = faces[0].h;
+    for (int face = 1; face < 6; ++face) {
+        if (faces[face].w != width || faces[face].h != height) {
+            LOGE("Skybox: cubemap face %d is %dx%d, expected %dx%d", face, faces[face].w, faces[face].h, width, height);
+            return false;
+        }
+    }
+
+    VkFormatProperties formatProps{};
+    vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_R8G8B8A8_UNORM, &formatProps);
+    const VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    if ((formatProps.optimalTilingFeatures & needed) != needed) {
+        LOGE("Skybox: R8G8B8A8_UNORM cannot be used as a sampled cubemap on this device");
+        return false;
+    }
+
+    const VkDeviceSize faceBytes = static_cast<VkDeviceSize>(width) * static_cast<VkDeviceSize>(height) * 4u;
+    const VkDeviceSize imageBytes = faceBytes * 6u;
+    std::vector<unsigned char> packed(static_cast<size_t>(imageBytes));
+    for (int face = 0; face < 6; ++face) {
+        std::memcpy(packed.data() + static_cast<size_t>(face) * static_cast<size_t>(faceBytes),
+                    faces[face].rgba.data(), static_cast<size_t>(faceBytes));
+    }
+
+    VkBuffer stagingBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
+    createBuffer(imageBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                 stagingBuffer, stagingMemory);
+    if (stagingBuffer == VK_NULL_HANDLE || stagingMemory == VK_NULL_HANDLE) {
+        if (stagingBuffer != VK_NULL_HANDLE) vkDestroyBuffer(device, stagingBuffer, nullptr);
+        if (stagingMemory != VK_NULL_HANDLE) vkFreeMemory(device, stagingMemory, nullptr);
+        return false;
+    }
+    uploadBufferData(stagingMemory, packed.data(), imageBytes);
+
+    VkImage newImage = VK_NULL_HANDLE;
+    VkDeviceMemory newMemory = VK_NULL_HANDLE;
+    VkImageView newView = VK_NULL_HANDLE;
+    auto destroyNew = [&]() {
+        if (newView != VK_NULL_HANDLE) vkDestroyImageView(device, newView, nullptr);
+        if (newImage != VK_NULL_HANDLE) vkDestroyImage(device, newImage, nullptr);
+        if (newMemory != VK_NULL_HANDLE) vkFreeMemory(device, newMemory, nullptr);
+        newView = VK_NULL_HANDLE;
+        newImage = VK_NULL_HANDLE;
+        newMemory = VK_NULL_HANDLE;
+    };
+    auto destroyStaging = [&]() {
+        if (stagingBuffer != VK_NULL_HANDLE) vkDestroyBuffer(device, stagingBuffer, nullptr);
+        if (stagingMemory != VK_NULL_HANDLE) vkFreeMemory(device, stagingMemory, nullptr);
+        stagingBuffer = VK_NULL_HANDLE;
+        stagingMemory = VK_NULL_HANDLE;
+    };
+
+    VkImageCreateInfo imageInfo{};
+    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    imageInfo.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    imageInfo.imageType = VK_IMAGE_TYPE_2D;
+    imageInfo.extent.width = static_cast<uint32_t>(width);
+    imageInfo.extent.height = static_cast<uint32_t>(height);
+    imageInfo.extent.depth = 1;
+    imageInfo.mipLevels = 1;
+    imageInfo.arrayLayers = 6;
+    imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    if (vkCreateImage(device, &imageInfo, nullptr, &newImage) != VK_SUCCESS) {
+        LOGE("Skybox: failed to create cubemap image");
+        destroyStaging();
+        return false;
+    }
+
+    VkMemoryRequirements memRequirements{};
+    vkGetImageMemoryRequirements(device, newImage, &memRequirements);
+    VkMemoryAllocateInfo allocInfo{};
+    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocInfo.allocationSize = memRequirements.size;
+    allocInfo.memoryTypeIndex = findMemoryType(memRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(device, &allocInfo, nullptr, &newMemory) != VK_SUCCESS ||
+        vkBindImageMemory(device, newImage, newMemory, 0) != VK_SUCCESS) {
+        LOGE("Skybox: failed to allocate cubemap memory");
+        destroyNew();
+        destroyStaging();
+        return false;
+    }
+
+    VkCommandBuffer uploadCmd = beginSingleTimeCommands();
+    if (uploadCmd == VK_NULL_HANDLE) {
+        destroyNew();
+        destroyStaging();
+        return false;
+    }
+
+    VkImageMemoryBarrier toTransfer{};
+    toTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toTransfer.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toTransfer.image = newImage;
+    toTransfer.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    toTransfer.subresourceRange.baseMipLevel = 0;
+    toTransfer.subresourceRange.levelCount = 1;
+    toTransfer.subresourceRange.baseArrayLayer = 0;
+    toTransfer.subresourceRange.layerCount = 6;
+    toTransfer.srcAccessMask = 0;
+    toTransfer.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(uploadCmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &toTransfer);
+
+    VkBufferImageCopy regions[6]{};
+    for (uint32_t face = 0; face < 6; ++face) {
+        regions[face].bufferOffset = faceBytes * face;
+        regions[face].imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        regions[face].imageSubresource.mipLevel = 0;
+        regions[face].imageSubresource.baseArrayLayer = face;
+        regions[face].imageSubresource.layerCount = 1;
+        regions[face].imageExtent = { static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1 };
+    }
+    vkCmdCopyBufferToImage(uploadCmd, stagingBuffer, newImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 6, regions);
+
+    VkImageMemoryBarrier toSample = toTransfer;
+    toSample.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toSample.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    toSample.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toSample.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(uploadCmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &toSample);
+    endSingleTimeCommands(uploadCmd);
+    destroyStaging();
+
+    VkImageViewCreateInfo viewInfo{};
+    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    viewInfo.image = newImage;
+    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
+    viewInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    viewInfo.subresourceRange.baseMipLevel = 0;
+    viewInfo.subresourceRange.levelCount = 1;
+    viewInfo.subresourceRange.baseArrayLayer = 0;
+    viewInfo.subresourceRange.layerCount = 6;
+    if (vkCreateImageView(device, &viewInfo, nullptr, &newView) != VK_SUCCESS) {
+        LOGE("Skybox: failed to create cubemap image view");
+        destroyNew();
+        return false;
+    }
+
+    if (skyboxSampler == VK_NULL_HANDLE) {
+        VkSamplerCreateInfo samplerInfo{};
+        samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        samplerInfo.magFilter = VK_FILTER_LINEAR;
+        samplerInfo.minFilter = VK_FILTER_LINEAR;
+        samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        samplerInfo.minLod = 0.0f;
+        samplerInfo.maxLod = 0.0f;
+        if (vkCreateSampler(device, &samplerInfo, nullptr, &skyboxSampler) != VK_SUCCESS) {
+            LOGE("Skybox: failed to create cubemap sampler");
+            destroyNew();
+            return false;
+        }
+    }
+
+    if (skyboxDescriptorSet == VK_NULL_HANDLE) {
+        VkDescriptorSetAllocateInfo setAlloc{};
+        setAlloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        setAlloc.descriptorPool = descriptorPool;
+        setAlloc.descriptorSetCount = 1;
+        setAlloc.pSetLayouts = &skyboxSetLayout;
+        if (vkAllocateDescriptorSets(device, &setAlloc, &skyboxDescriptorSet) != VK_SUCCESS) {
+            LOGE("Skybox: failed to allocate descriptor set");
+            destroyNew();
+            return false;
+        }
+    }
+
+    VkDescriptorImageInfo imageDescriptor{};
+    imageDescriptor.sampler = skyboxSampler;
+    imageDescriptor.imageView = newView;
+    imageDescriptor.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet write{};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = skyboxDescriptorSet;
+    write.dstBinding = 0;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.descriptorCount = 1;
+    write.pImageInfo = &imageDescriptor;
+    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+
+    if (skyboxImageView != VK_NULL_HANDLE) vkDestroyImageView(device, skyboxImageView, nullptr);
+    if (skyboxImage != VK_NULL_HANDLE) vkDestroyImage(device, skyboxImage, nullptr);
+    if (skyboxImageMemory != VK_NULL_HANDLE) vkFreeMemory(device, skyboxImageMemory, nullptr);
+    skyboxImage = newImage;
+    skyboxImageMemory = newMemory;
+    skyboxImageView = newView;
+    skyboxReady = true;
+    LOGI("Skybox: loaded cubemap from '%s' (%dx%d)", dir.c_str(), width, height);
+    return true;
+#endif
+}
+
+void VulkanRenderer::ensureSkyboxLoaded() {
+#if defined(DROIDGFXSIM_HAS_VULKAN)
+    if (!initialized || skyboxPipeline == VK_NULL_HANDLE || skyboxDir.empty()) {
+        return;
+    }
+    if (skyboxReady && skyboxLoadedDir == skyboxDir) {
+        return;
+    }
+    loadSkyboxCubemap(skyboxDir);
+#endif
+}
+
+void VulkanRenderer::recordSkyboxDraw(VkCommandBuffer cmd, Camera* camera) {
+#if defined(DROIDGFXSIM_HAS_VULKAN)
+    if (!skyboxReady || skyboxDir.empty() || camera == nullptr ||
+        skyboxPipeline == VK_NULL_HANDLE || skyboxDescriptorSet == VK_NULL_HANDLE) {
+        return;
+    }
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyboxPipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyboxPipelineLayout,
+                            0, 1, &skyboxDescriptorSet, 0, nullptr);
+    // Strip translation, matching GL3SceneGraphRenderer::drawSkybox, then invert on the CPU.
+    const glm::mat4 viewRot = glm::mat4(glm::mat3(camera->modelview_matrix));
+    const glm::mat4 invProjView = glm::inverse(camera->projection_matrix * viewRot);
+    vkCmdPushConstants(cmd, skyboxPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT,
+                       0, sizeof(glm::mat4), glm::value_ptr(invProjView));
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    ++renderStats.draw_calls;
+#else
+    (void)cmd;
+    (void)camera;
+#endif
+}
+
 void VulkanRenderer::recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageIndex, scenegraph::Node* rootNode, Camera* camera) {
 #if defined(DROIDGFXSIM_HAS_VULKAN)
     renderStats = {};
@@ -2442,6 +2970,9 @@ void VulkanRenderer::recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageInde
         recordNodeDraw(cmd, rootNode, &identityModel, defaultTexture.descriptorSet, boundDescriptorSet);
     }
 
+    // After opaque geometry, at the far plane. Not part of the shadow depth pass.
+    recordSkyboxDraw(cmd, camera);
+
     if (!isHeadless && overlay_ != nullptr) {
         overlay_->renderVulkanDrawData(static_cast<void*>(cmd));
     }
@@ -2464,6 +2995,7 @@ void VulkanRenderer::render(scenegraph::Node* node, Camera* camera) {
     }
 
     vkWaitForFences(device, 1, &inFlightFence, VK_TRUE, UINT64_MAX);
+    ensureSkyboxLoaded();
 
     if (!isHeadless && swapChain != VK_NULL_HANDLE) {
         if (framebufferResized) {

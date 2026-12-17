@@ -79,6 +79,8 @@ public:
     void setVSync(bool enabled);
     bool isVSyncEnabled() const { return vsync_enabled; }
     void clearMeshCache();
+    virtual void setSkyboxDirectory(const std::string& dir) override;
+    virtual void setSkyboxAssetManager(AssetManager* mgr) override;
 
     // Helper initialization methods
     bool createInstance();
@@ -169,6 +171,20 @@ private:
     VkFormat shadowFormat{};
     bool shadowMapReady;
     VkPipeline graphicsPipelineNoShadows = VK_NULL_HANDLE; // scene pipeline with the shadow lookup compiled out
+
+    // Cubemap skybox, matching GL3SceneGraphRenderer (full-screen triangle at the far plane).
+    AssetManager* skyboxAssetManager = nullptr;
+    std::string skyboxDir;
+    std::string skyboxLoadedDir;
+    VkDescriptorSetLayout skyboxSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout skyboxPipelineLayout = VK_NULL_HANDLE;
+    VkPipeline skyboxPipeline = VK_NULL_HANDLE;
+    VkImage skyboxImage = VK_NULL_HANDLE;
+    VkDeviceMemory skyboxImageMemory = VK_NULL_HANDLE;
+    VkImageView skyboxImageView = VK_NULL_HANDLE;
+    VkSampler skyboxSampler = VK_NULL_HANDLE;
+    VkDescriptorSet skyboxDescriptorSet = VK_NULL_HANDLE;
+    bool skyboxReady = false;
     std::map<std::string, TextureResource> textures;
     ImGuiOverlay* overlay_;
     Frustum frustum;
@@ -201,6 +217,11 @@ private:
     bool createShadowResources();
     void destroyShadowMapResources();
     void destroyShadowResources();
+    bool createSkyboxPipeline();
+    void destroySkyboxTexture();
+    bool loadSkyboxCubemap(const std::string& dir);
+    void ensureSkyboxLoaded();
+    void recordSkyboxDraw(VkCommandBuffer cmd, Camera* camera);
     void recordShadowPass(VkCommandBuffer cmd, scenegraph::Node* rootNode);
     void recordShadowNodeDraw(VkCommandBuffer cmd, scenegraph::Node* node, const glm::mat4& parentModel);
     void cleanupSwapChain();
