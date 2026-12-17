@@ -5,6 +5,8 @@
 #include "common/log.h"
 #include "graphics/scene_graph.h"
 #include "graphics/camera.h"
+#include "graphics/shadow_map.h"
+#include "vulkan_shaders_spv.h"
 
 #include <iostream>
 #include <vector>
@@ -13,6 +15,7 @@
 #include <set>
 #include <algorithm>
 #include <limits>
+#include <cmath>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -29,270 +32,57 @@ struct PushConstantBlock {
     glm::mat4 model;
 };
 
-// Per-frame uniform buffer object (std140)
+// Per-frame uniform buffer object (std140). Must match FrameUBO in vulkan_shaders/*.vert|frag.
 struct FrameUBO {
     glm::mat4 proj;
     glm::mat4 view;
     glm::vec4 lightPos;
+    glm::mat4 lightSpace;     // world -> Vulkan light clip space for the shadow map
+    glm::vec4 lightDirWorld;  // normalized direction towards the sun
+    glm::vec4 shadowParams;   // x: 1 when the shadow map was rendered this frame
 };
 
-// Precompiled SPIR-V 1.0 vertex shader bytecode (compiled from GLSL 450 via glslc -O)
-// Matches GL3SceneGraphRenderer world-space/view-space attributes + UBO + model push constant
-const uint32_t kVertexShaderSpv[] = {
-    0x07230203, 0x00010000, 0x000d000b, 0x0000007a, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
-    0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
-    0x000f000f, 0x00000000, 0x00000004, 0x6e69616d, 0x00000000, 0x00000015, 0x0000002e, 0x00000039,
-    0x00000045, 0x00000048, 0x00000054, 0x00000057, 0x00000063, 0x00000076, 0x00000078, 0x00030047,
-    0x0000000b, 0x00000002, 0x00040048, 0x0000000b, 0x00000000, 0x00000005, 0x00050048, 0x0000000b,
-    0x00000000, 0x00000007, 0x00000010, 0x00050048, 0x0000000b, 0x00000000, 0x00000023, 0x00000000,
-    0x00040047, 0x00000015, 0x0000001e, 0x00000000, 0x00030047, 0x0000001f, 0x00000002, 0x00040048,
-    0x0000001f, 0x00000000, 0x00000005, 0x00050048, 0x0000001f, 0x00000000, 0x00000007, 0x00000010,
-    0x00050048, 0x0000001f, 0x00000000, 0x00000023, 0x00000000, 0x00040048, 0x0000001f, 0x00000001,
-    0x00000005, 0x00050048, 0x0000001f, 0x00000001, 0x00000007, 0x00000010, 0x00050048, 0x0000001f,
-    0x00000001, 0x00000023, 0x00000040, 0x00050048, 0x0000001f, 0x00000002, 0x00000023, 0x00000080,
-    0x00040047, 0x00000021, 0x00000021, 0x00000000, 0x00040047, 0x00000021, 0x00000022, 0x00000000,
-    0x00030047, 0x0000002c, 0x00000002, 0x00050048, 0x0000002c, 0x00000000, 0x0000000b, 0x00000000,
-    0x00050048, 0x0000002c, 0x00000001, 0x0000000b, 0x00000001, 0x00050048, 0x0000002c, 0x00000002,
-    0x0000000b, 0x00000003, 0x00050048, 0x0000002c, 0x00000003, 0x0000000b, 0x00000004, 0x00040047,
-    0x00000039, 0x0000001e, 0x00000000, 0x00040047, 0x00000045, 0x0000001e, 0x00000002, 0x00040047,
-    0x00000048, 0x0000001e, 0x00000001, 0x00040047, 0x00000054, 0x0000001e, 0x00000001, 0x00040047,
-    0x00000057, 0x0000001e, 0x00000003, 0x00040047, 0x00000063, 0x0000001e, 0x00000005, 0x00040047,
-    0x00000076, 0x0000001e, 0x00000004, 0x00040047, 0x00000078, 0x0000001e, 0x00000002, 0x00020013,
-    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017,
-    0x00000007, 0x00000006, 0x00000004, 0x00040018, 0x0000000a, 0x00000007, 0x00000004, 0x0003001e,
-    0x0000000b, 0x0000000a, 0x00040020, 0x0000000c, 0x00000009, 0x0000000b, 0x0004003b, 0x0000000c,
-    0x0000000d, 0x00000009, 0x00040015, 0x0000000e, 0x00000020, 0x00000001, 0x0004002b, 0x0000000e,
-    0x0000000f, 0x00000000, 0x00040020, 0x00000010, 0x00000009, 0x0000000a, 0x00040017, 0x00000013,
-    0x00000006, 0x00000003, 0x00040020, 0x00000014, 0x00000001, 0x00000013, 0x0004003b, 0x00000014,
-    0x00000015, 0x00000001, 0x0004002b, 0x00000006, 0x00000017, 0x3f800000, 0x0005001e, 0x0000001f,
-    0x0000000a, 0x0000000a, 0x00000007, 0x00040020, 0x00000020, 0x00000002, 0x0000001f, 0x0004003b,
-    0x00000020, 0x00000021, 0x00000002, 0x0004002b, 0x0000000e, 0x00000022, 0x00000001, 0x00040020,
-    0x00000023, 0x00000002, 0x0000000a, 0x00040015, 0x00000029, 0x00000020, 0x00000000, 0x0004002b,
-    0x00000029, 0x0000002a, 0x00000001, 0x0004001c, 0x0000002b, 0x00000006, 0x0000002a, 0x0006001e,
-    0x0000002c, 0x00000007, 0x00000006, 0x0000002b, 0x0000002b, 0x00040020, 0x0000002d, 0x00000003,
-    0x0000002c, 0x0004003b, 0x0000002d, 0x0000002e, 0x00000003, 0x00040020, 0x00000036, 0x00000003,
-    0x00000007, 0x00040020, 0x00000038, 0x00000003, 0x00000013, 0x0004003b, 0x00000038, 0x00000039,
-    0x00000003, 0x0004003b, 0x00000038, 0x00000045, 0x00000003, 0x0004003b, 0x00000038, 0x00000048,
-    0x00000003, 0x00040018, 0x0000004c, 0x00000013, 0x00000003, 0x0004003b, 0x00000014, 0x00000054,
-    0x00000001, 0x0004003b, 0x00000038, 0x00000057, 0x00000003, 0x0004003b, 0x00000038, 0x00000063,
-    0x00000003, 0x0004002b, 0x0000000e, 0x00000066, 0x00000002, 0x00040020, 0x00000067, 0x00000002,
-    0x00000007, 0x00040017, 0x00000074, 0x00000006, 0x00000002, 0x00040020, 0x00000075, 0x00000003,
-    0x00000074, 0x0004003b, 0x00000075, 0x00000076, 0x00000003, 0x00040020, 0x00000077, 0x00000001,
-    0x00000074, 0x0004003b, 0x00000077, 0x00000078, 0x00000001, 0x00050036, 0x00000002, 0x00000004,
-    0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x00050041, 0x00000010, 0x00000011, 0x0000000d,
-    0x0000000f, 0x0004003d, 0x0000000a, 0x00000012, 0x00000011, 0x0004003d, 0x00000013, 0x00000016,
-    0x00000015, 0x00050051, 0x00000006, 0x00000018, 0x00000016, 0x00000000, 0x00050051, 0x00000006,
-    0x00000019, 0x00000016, 0x00000001, 0x00050051, 0x00000006, 0x0000001a, 0x00000016, 0x00000002,
-    0x00070050, 0x00000007, 0x0000001b, 0x00000018, 0x00000019, 0x0000001a, 0x00000017, 0x00050091,
-    0x00000007, 0x0000001c, 0x00000012, 0x0000001b, 0x00050041, 0x00000023, 0x00000024, 0x00000021,
-    0x00000022, 0x0004003d, 0x0000000a, 0x00000025, 0x00000024, 0x00050092, 0x0000000a, 0x00000028,
-    0x00000025, 0x00000012, 0x00050041, 0x00000023, 0x0000002f, 0x00000021, 0x0000000f, 0x0004003d,
-    0x0000000a, 0x00000030, 0x0000002f, 0x00050092, 0x0000000a, 0x00000033, 0x00000030, 0x00000025,
-    0x00050091, 0x00000007, 0x00000035, 0x00000033, 0x0000001c, 0x00050041, 0x00000036, 0x00000037,
-    0x0000002e, 0x0000000f, 0x0003003e, 0x00000037, 0x00000035, 0x00050091, 0x00000007, 0x00000040,
-    0x00000028, 0x0000001b, 0x00050051, 0x00000006, 0x00000041, 0x00000040, 0x00000000, 0x00050051,
-    0x00000006, 0x00000042, 0x00000040, 0x00000001, 0x00050051, 0x00000006, 0x00000043, 0x00000040,
-    0x00000002, 0x00060050, 0x00000013, 0x00000044, 0x00000041, 0x00000042, 0x00000043, 0x0003003e,
-    0x00000039, 0x00000044, 0x0008004f, 0x00000013, 0x00000047, 0x0000001c, 0x0000001c, 0x00000000,
-    0x00000001, 0x00000002, 0x0003003e, 0x00000045, 0x00000047, 0x0006000c, 0x0000000a, 0x0000004a,
-    0x00000001, 0x00000022, 0x00000028, 0x00040054, 0x0000000a, 0x0000004b, 0x0000004a, 0x00050051,
-    0x00000007, 0x0000004d, 0x0000004b, 0x00000000, 0x0008004f, 0x00000013, 0x0000004e, 0x0000004d,
-    0x0000004d, 0x00000000, 0x00000001, 0x00000002, 0x00050051, 0x00000007, 0x0000004f, 0x0000004b,
-    0x00000001, 0x0008004f, 0x00000013, 0x00000050, 0x0000004f, 0x0000004f, 0x00000000, 0x00000001,
-    0x00000002, 0x00050051, 0x00000007, 0x00000051, 0x0000004b, 0x00000002, 0x0008004f, 0x00000013,
-    0x00000052, 0x00000051, 0x00000051, 0x00000000, 0x00000001, 0x00000002, 0x00060050, 0x0000004c,
-    0x00000053, 0x0000004e, 0x00000050, 0x00000052, 0x0004003d, 0x00000013, 0x00000055, 0x00000054,
-    0x00050091, 0x00000013, 0x00000056, 0x00000053, 0x00000055, 0x0003003e, 0x00000048, 0x00000056,
-    0x00050051, 0x00000007, 0x0000005a, 0x00000012, 0x00000000, 0x0008004f, 0x00000013, 0x0000005b,
-    0x0000005a, 0x0000005a, 0x00000000, 0x00000001, 0x00000002, 0x00050051, 0x00000007, 0x0000005c,
-    0x00000012, 0x00000001, 0x0008004f, 0x00000013, 0x0000005d, 0x0000005c, 0x0000005c, 0x00000000,
-    0x00000001, 0x00000002, 0x00050051, 0x00000007, 0x0000005e, 0x00000012, 0x00000002, 0x0008004f,
-    0x00000013, 0x0000005f, 0x0000005e, 0x0000005e, 0x00000000, 0x00000001, 0x00000002, 0x00060050,
-    0x0000004c, 0x00000060, 0x0000005b, 0x0000005d, 0x0000005f, 0x00050091, 0x00000013, 0x00000062,
-    0x00000060, 0x00000055, 0x0003003e, 0x00000057, 0x00000062, 0x00050041, 0x00000067, 0x00000068,
-    0x00000021, 0x00000066, 0x0004003d, 0x00000007, 0x00000069, 0x00000068, 0x00050051, 0x00000006,
-    0x0000006b, 0x00000069, 0x00000000, 0x00050051, 0x00000006, 0x0000006c, 0x00000069, 0x00000001,
-    0x00050051, 0x00000006, 0x0000006d, 0x00000069, 0x00000002, 0x00070050, 0x00000007, 0x0000006e,
-    0x0000006b, 0x0000006c, 0x0000006d, 0x00000017, 0x00050091, 0x00000007, 0x0000006f, 0x00000025,
-    0x0000006e, 0x00050051, 0x00000006, 0x00000070, 0x0000006f, 0x00000000, 0x00050051, 0x00000006,
-    0x00000071, 0x0000006f, 0x00000001, 0x00050051, 0x00000006, 0x00000072, 0x0000006f, 0x00000002,
-    0x00060050, 0x00000013, 0x00000073, 0x00000070, 0x00000071, 0x00000072, 0x0003003e, 0x00000063,
-    0x00000073, 0x0004003d, 0x00000074, 0x00000079, 0x00000078, 0x0003003e, 0x00000076, 0x00000079,
-    0x000100fd, 0x00010038
-};
+// Embedded SPIR-V (kVertexShaderSpv, kFragmentShaderSpv, kShadowDepthVertexShaderSpv) comes from
+// vulkan_shaders_spv.h, generated from native/src/graphics/vulkan_shaders/ by
+// tools/compile_vulkan_shaders.sh.
 
-// Precompiled SPIR-V 1.0 fragment shader bytecode (compiled from GLSL 450 via glslc -O)
-// Matches GL3SceneGraphRenderer: hemisphere sky/earth ambient, sun light, Blinn-Phong specular,
-// sampled diffuseTexture, worldPos.xz micro-grain modulation, and Rayleigh horizon fog {0.55, 0.68, 0.82}
-const uint32_t kFragmentShaderSpv[] = {
-    0x07230203, 0x00010000, 0x000d000b, 0x00000233, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
-    0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
-    0x000c000f, 0x00000004, 0x00000004, 0x6e69616d, 0x00000000, 0x00000067, 0x0000008e, 0x0000009c,
-    0x0000009e, 0x000000d0, 0x000000d7, 0x00000110, 0x00030010, 0x00000004, 0x00000007, 0x00040047,
-    0x00000067, 0x0000001e, 0x00000003, 0x00040047, 0x0000008e, 0x0000001e, 0x00000001, 0x00040047,
-    0x0000009c, 0x0000001e, 0x00000005, 0x00040047, 0x0000009e, 0x0000001e, 0x00000000, 0x00040047,
-    0x000000cd, 0x00000021, 0x00000001, 0x00040047, 0x000000cd, 0x00000022, 0x00000000, 0x00040047,
-    0x000000d0, 0x0000001e, 0x00000004, 0x00040047, 0x000000d7, 0x0000001e, 0x00000002, 0x00040047,
-    0x00000110, 0x0000001e, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002,
-    0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x0004002b,
-    0x00000006, 0x00000011, 0x42f6ae14, 0x0004002b, 0x00000006, 0x00000012, 0x43e41ae1, 0x0005002c,
-    0x00000007, 0x00000013, 0x00000011, 0x00000012, 0x0004002b, 0x00000006, 0x00000018, 0x423547ae,
-    0x0004002b, 0x00000006, 0x00000035, 0x40400000, 0x0004002b, 0x00000006, 0x00000036, 0x40000000,
-    0x0004002b, 0x00000006, 0x00000042, 0x3f800000, 0x0004002b, 0x00000006, 0x00000043, 0x00000000,
-    0x0005002c, 0x00000007, 0x00000044, 0x00000042, 0x00000043, 0x0005002c, 0x00000007, 0x0000004a,
-    0x00000043, 0x00000042, 0x0005002c, 0x00000007, 0x00000050, 0x00000042, 0x00000042, 0x00040017,
-    0x00000063, 0x00000006, 0x00000003, 0x00040020, 0x00000066, 0x00000001, 0x00000063, 0x0004003b,
-    0x00000066, 0x00000067, 0x00000001, 0x0004002b, 0x00000006, 0x0000006b, 0x38d1b717, 0x00020014,
-    0x0000006c, 0x0006002c, 0x00000063, 0x00000074, 0x00000043, 0x00000042, 0x00000043, 0x0004002b,
-    0x00000006, 0x00000077, 0x3ea3d70a, 0x0004002b, 0x00000006, 0x00000078, 0x3e8f5c29, 0x0004002b,
-    0x00000006, 0x00000079, 0x3e75c28f, 0x0006002c, 0x00000063, 0x0000007a, 0x00000077, 0x00000078,
-    0x00000079, 0x0004002b, 0x00000006, 0x0000007b, 0x3f147ae1, 0x0004002b, 0x00000006, 0x0000007c,
-    0x3f3851ec, 0x0004002b, 0x00000006, 0x0000007d, 0x3f6147ae, 0x0006002c, 0x00000063, 0x0000007e,
-    0x0000007b, 0x0000007c, 0x0000007d, 0x0004002b, 0x00000006, 0x00000081, 0x3f000000, 0x0004002b,
-    0x00000006, 0x00000087, 0x3ed70a3d, 0x0004002b, 0x00000006, 0x0000008a, 0x3f7851ec, 0x0004002b,
-    0x00000006, 0x0000008b, 0x3f68f5c3, 0x0006002c, 0x00000063, 0x0000008c, 0x00000042, 0x0000008a,
-    0x0000008b, 0x0004003b, 0x00000066, 0x0000008e, 0x00000001, 0x0006002c, 0x00000063, 0x00000099,
-    0x00000043, 0x00000043, 0x00000042, 0x0004003b, 0x00000066, 0x0000009c, 0x00000001, 0x0004003b,
-    0x00000066, 0x0000009e, 0x00000001, 0x0004002b, 0x00000006, 0x000000b9, 0x42000000, 0x0004002b,
-    0x00000006, 0x000000bc, 0x3e3851ec, 0x00040017, 0x000000c7, 0x00000006, 0x00000004, 0x00090019,
-    0x000000ca, 0x00000006, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000,
-    0x0003001b, 0x000000cb, 0x000000ca, 0x00040020, 0x000000cc, 0x00000000, 0x000000cb, 0x0004003b,
-    0x000000cc, 0x000000cd, 0x00000000, 0x00040020, 0x000000cf, 0x00000001, 0x00000007, 0x0004003b,
-    0x000000cf, 0x000000d0, 0x00000001, 0x0004003b, 0x00000066, 0x000000d7, 0x00000001, 0x0004002b,
-    0x00000006, 0x000000e0, 0x410553f8, 0x0004002b, 0x00000006, 0x000000e2, 0x418a6666, 0x0004002b,
-    0x00000006, 0x000000e3, 0x4111999a, 0x0005002c, 0x00000007, 0x000000e4, 0x000000e2, 0x000000e3,
-    0x0004002b, 0x00000006, 0x000000e9, 0x3f19999a, 0x0004002b, 0x00000006, 0x000000ec, 0x3ecccccd,
-    0x0004002b, 0x00000006, 0x000000f1, 0x41200000, 0x0004002b, 0x00000006, 0x000000f2, 0x42280000,
-    0x0004002b, 0x00000006, 0x000000f7, 0x3f666666, 0x0004002b, 0x00000006, 0x000000f8, 0x3e4ccccd,
-    0x0004002b, 0x00000006, 0x00000106, 0x42400000, 0x0004002b, 0x00000006, 0x00000107, 0x42f00000,
-    0x0004002b, 0x00000006, 0x0000010b, 0x3f0ccccd, 0x0004002b, 0x00000006, 0x0000010c, 0x3f2e147b,
-    0x0004002b, 0x00000006, 0x0000010d, 0x3f51eb85, 0x0006002c, 0x00000063, 0x0000010e, 0x0000010b,
-    0x0000010c, 0x0000010d, 0x00040020, 0x0000010f, 0x00000003, 0x000000c7, 0x0004003b, 0x0000010f,
-    0x00000110, 0x00000003, 0x0005002c, 0x00000007, 0x00000231, 0x00000035, 0x00000035, 0x0005002c,
-    0x00000007, 0x00000232, 0x00000018, 0x00000018, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
-    0x00000003, 0x000200f8, 0x00000005, 0x0004003d, 0x00000063, 0x00000068, 0x00000067, 0x00050094,
-    0x00000006, 0x0000006a, 0x00000068, 0x00000068, 0x000500ba, 0x0000006c, 0x0000006d, 0x0000006a,
-    0x0000006b, 0x000300f7, 0x00000070, 0x00000000, 0x000400fa, 0x0000006d, 0x0000006f, 0x00000073,
-    0x000200f8, 0x0000006f, 0x0006000c, 0x00000063, 0x00000072, 0x00000001, 0x00000045, 0x00000068,
-    0x000200f9, 0x00000070, 0x000200f8, 0x00000073, 0x000200f9, 0x00000070, 0x000200f8, 0x00000070,
-    0x000700f5, 0x00000063, 0x0000022f, 0x00000072, 0x0000006f, 0x00000074, 0x00000073, 0x00050051,
-    0x00000006, 0x00000080, 0x0000022f, 0x00000001, 0x00050085, 0x00000006, 0x00000082, 0x00000080,
-    0x00000081, 0x00050081, 0x00000006, 0x00000083, 0x00000082, 0x00000081, 0x0008000c, 0x00000006,
-    0x00000084, 0x00000001, 0x0000002b, 0x00000083, 0x00000043, 0x00000042, 0x00060050, 0x00000063,
-    0x00000085, 0x00000084, 0x00000084, 0x00000084, 0x0008000c, 0x00000063, 0x00000086, 0x00000001,
-    0x0000002e, 0x0000007a, 0x0000007e, 0x00000085, 0x0005008e, 0x00000063, 0x00000088, 0x00000086,
-    0x00000087, 0x0004003d, 0x00000063, 0x0000008f, 0x0000008e, 0x00050094, 0x00000006, 0x00000091,
-    0x0000008f, 0x0000008f, 0x000500ba, 0x0000006c, 0x00000092, 0x00000091, 0x0000006b, 0x000300f7,
-    0x00000095, 0x00000000, 0x000400fa, 0x00000092, 0x00000094, 0x00000098, 0x000200f8, 0x00000094,
-    0x0006000c, 0x00000063, 0x00000097, 0x00000001, 0x00000045, 0x0000008f, 0x000200f9, 0x00000095,
-    0x000200f8, 0x00000098, 0x000200f9, 0x00000095, 0x000200f8, 0x00000095, 0x000700f5, 0x00000063,
-    0x00000230, 0x00000097, 0x00000094, 0x00000099, 0x00000098, 0x0004003d, 0x00000063, 0x0000009d,
-    0x0000009c, 0x0004003d, 0x00000063, 0x0000009f, 0x0000009e, 0x00050083, 0x00000063, 0x000000a0,
-    0x0000009d, 0x0000009f, 0x0006000c, 0x00000063, 0x000000a1, 0x00000001, 0x00000045, 0x000000a0,
-    0x00050094, 0x00000006, 0x000000a5, 0x00000230, 0x000000a1, 0x0007000c, 0x00000006, 0x000000a6,
-    0x00000001, 0x00000028, 0x000000a5, 0x00000043, 0x0005008e, 0x00000063, 0x000000aa, 0x0000008c,
-    0x000000a6, 0x0004007f, 0x00000063, 0x000000ad, 0x0000009f, 0x0006000c, 0x00000063, 0x000000ae,
-    0x00000001, 0x00000045, 0x000000ad, 0x00050081, 0x00000063, 0x000000b2, 0x000000a1, 0x000000ae,
-    0x0006000c, 0x00000063, 0x000000b3, 0x00000001, 0x00000045, 0x000000b2, 0x00050094, 0x00000006,
-    0x000000b7, 0x00000230, 0x000000b3, 0x0007000c, 0x00000006, 0x000000b8, 0x00000001, 0x00000028,
-    0x000000b7, 0x00000043, 0x0007000c, 0x00000006, 0x000000ba, 0x00000001, 0x0000001a, 0x000000b8,
-    0x000000b9, 0x00050085, 0x00000006, 0x000000be, 0x000000bc, 0x000000ba, 0x0005008e, 0x00000063,
-    0x000000c0, 0x0000008c, 0x000000be, 0x00050081, 0x00000063, 0x000000c4, 0x00000088, 0x000000aa,
-    0x00050081, 0x00000063, 0x000000c6, 0x000000c4, 0x000000c0, 0x0004003d, 0x000000cb, 0x000000ce,
-    0x000000cd, 0x0004003d, 0x00000007, 0x000000d1, 0x000000d0, 0x00050057, 0x000000c7, 0x000000d2,
-    0x000000ce, 0x000000d1, 0x0006000c, 0x00000006, 0x000000d5, 0x00000001, 0x00000042, 0x0000009f,
-    0x0004003d, 0x00000063, 0x000000d8, 0x000000d7, 0x0007004f, 0x00000007, 0x000000d9, 0x000000d8,
-    0x000000d8, 0x00000000, 0x00000002, 0x0005008e, 0x00000007, 0x000000da, 0x000000d9, 0x00000036,
-    0x0006000c, 0x00000007, 0x0000012b, 0x00000001, 0x00000008, 0x000000da, 0x0006000c, 0x00000007,
-    0x0000012d, 0x00000001, 0x0000000a, 0x000000da, 0x00050085, 0x00000007, 0x00000130, 0x0000012d,
-    0x0000012d, 0x0005008e, 0x00000007, 0x00000132, 0x0000012d, 0x00000036, 0x00050083, 0x00000007,
-    0x00000134, 0x00000231, 0x00000132, 0x00050085, 0x00000007, 0x00000135, 0x00000130, 0x00000134,
-    0x00050085, 0x00000007, 0x00000151, 0x0000012b, 0x00000013, 0x0006000c, 0x00000007, 0x00000152,
-    0x00000001, 0x0000000a, 0x00000151, 0x00050081, 0x00000007, 0x00000156, 0x00000152, 0x00000232,
-    0x00050094, 0x00000006, 0x00000157, 0x00000152, 0x00000156, 0x00050050, 0x00000007, 0x00000159,
-    0x00000157, 0x00000157, 0x00050081, 0x00000007, 0x0000015a, 0x00000152, 0x00000159, 0x00050051,
-    0x00000006, 0x0000015c, 0x0000015a, 0x00000000, 0x00050051, 0x00000006, 0x0000015e, 0x0000015a,
-    0x00000001, 0x00050085, 0x00000006, 0x0000015f, 0x0000015c, 0x0000015e, 0x0006000c, 0x00000006,
-    0x00000160, 0x00000001, 0x0000000a, 0x0000015f, 0x00050081, 0x00000007, 0x00000139, 0x0000012b,
-    0x00000044, 0x00050085, 0x00000007, 0x00000164, 0x00000139, 0x00000013, 0x0006000c, 0x00000007,
-    0x00000165, 0x00000001, 0x0000000a, 0x00000164, 0x00050081, 0x00000007, 0x00000169, 0x00000165,
-    0x00000232, 0x00050094, 0x00000006, 0x0000016a, 0x00000165, 0x00000169, 0x00050050, 0x00000007,
-    0x0000016c, 0x0000016a, 0x0000016a, 0x00050081, 0x00000007, 0x0000016d, 0x00000165, 0x0000016c,
-    0x00050051, 0x00000006, 0x0000016f, 0x0000016d, 0x00000000, 0x00050051, 0x00000006, 0x00000171,
-    0x0000016d, 0x00000001, 0x00050085, 0x00000006, 0x00000172, 0x0000016f, 0x00000171, 0x0006000c,
-    0x00000006, 0x00000173, 0x00000001, 0x0000000a, 0x00000172, 0x00050081, 0x00000007, 0x0000013c,
-    0x0000012b, 0x0000004a, 0x00050085, 0x00000007, 0x00000177, 0x0000013c, 0x00000013, 0x0006000c,
-    0x00000007, 0x00000178, 0x00000001, 0x0000000a, 0x00000177, 0x00050081, 0x00000007, 0x0000017c,
-    0x00000178, 0x00000232, 0x00050094, 0x00000006, 0x0000017d, 0x00000178, 0x0000017c, 0x00050050,
-    0x00000007, 0x0000017f, 0x0000017d, 0x0000017d, 0x00050081, 0x00000007, 0x00000180, 0x00000178,
-    0x0000017f, 0x00050051, 0x00000006, 0x00000182, 0x00000180, 0x00000000, 0x00050051, 0x00000006,
-    0x00000184, 0x00000180, 0x00000001, 0x00050085, 0x00000006, 0x00000185, 0x00000182, 0x00000184,
-    0x0006000c, 0x00000006, 0x00000186, 0x00000001, 0x0000000a, 0x00000185, 0x00050081, 0x00000007,
-    0x0000013f, 0x0000012b, 0x00000050, 0x00050085, 0x00000007, 0x0000018a, 0x0000013f, 0x00000013,
-    0x0006000c, 0x00000007, 0x0000018b, 0x00000001, 0x0000000a, 0x0000018a, 0x00050081, 0x00000007,
-    0x0000018f, 0x0000018b, 0x00000232, 0x00050094, 0x00000006, 0x00000190, 0x0000018b, 0x0000018f,
-    0x00050050, 0x00000007, 0x00000192, 0x00000190, 0x00000190, 0x00050081, 0x00000007, 0x00000193,
-    0x0000018b, 0x00000192, 0x00050051, 0x00000006, 0x00000195, 0x00000193, 0x00000000, 0x00050051,
-    0x00000006, 0x00000197, 0x00000193, 0x00000001, 0x00050085, 0x00000006, 0x00000198, 0x00000195,
-    0x00000197, 0x0006000c, 0x00000006, 0x00000199, 0x00000001, 0x0000000a, 0x00000198, 0x00050051,
-    0x00000006, 0x00000144, 0x00000135, 0x00000000, 0x0008000c, 0x00000006, 0x00000145, 0x00000001,
-    0x0000002e, 0x00000160, 0x00000173, 0x00000144, 0x0008000c, 0x00000006, 0x0000014a, 0x00000001,
-    0x0000002e, 0x00000186, 0x00000199, 0x00000144, 0x00050051, 0x00000006, 0x0000014c, 0x00000135,
-    0x00000001, 0x0008000c, 0x00000006, 0x0000014d, 0x00000001, 0x0000002e, 0x00000145, 0x0000014a,
-    0x0000014c, 0x0005008e, 0x00000007, 0x000000e1, 0x000000d9, 0x000000e0, 0x00050081, 0x00000007,
-    0x000000e5, 0x000000e1, 0x000000e4, 0x0006000c, 0x00000007, 0x000001a8, 0x00000001, 0x00000008,
-    0x000000e5, 0x0006000c, 0x00000007, 0x000001aa, 0x00000001, 0x0000000a, 0x000000e5, 0x00050085,
-    0x00000007, 0x000001ad, 0x000001aa, 0x000001aa, 0x0005008e, 0x00000007, 0x000001af, 0x000001aa,
-    0x00000036, 0x00050083, 0x00000007, 0x000001b1, 0x00000231, 0x000001af, 0x00050085, 0x00000007,
-    0x000001b2, 0x000001ad, 0x000001b1, 0x00050085, 0x00000007, 0x000001ce, 0x000001a8, 0x00000013,
-    0x0006000c, 0x00000007, 0x000001cf, 0x00000001, 0x0000000a, 0x000001ce, 0x00050081, 0x00000007,
-    0x000001d3, 0x000001cf, 0x00000232, 0x00050094, 0x00000006, 0x000001d4, 0x000001cf, 0x000001d3,
-    0x00050050, 0x00000007, 0x000001d6, 0x000001d4, 0x000001d4, 0x00050081, 0x00000007, 0x000001d7,
-    0x000001cf, 0x000001d6, 0x00050051, 0x00000006, 0x000001d9, 0x000001d7, 0x00000000, 0x00050051,
-    0x00000006, 0x000001db, 0x000001d7, 0x00000001, 0x00050085, 0x00000006, 0x000001dc, 0x000001d9,
-    0x000001db, 0x0006000c, 0x00000006, 0x000001dd, 0x00000001, 0x0000000a, 0x000001dc, 0x00050081,
-    0x00000007, 0x000001b6, 0x000001a8, 0x00000044, 0x00050085, 0x00000007, 0x000001e1, 0x000001b6,
-    0x00000013, 0x0006000c, 0x00000007, 0x000001e2, 0x00000001, 0x0000000a, 0x000001e1, 0x00050081,
-    0x00000007, 0x000001e6, 0x000001e2, 0x00000232, 0x00050094, 0x00000006, 0x000001e7, 0x000001e2,
-    0x000001e6, 0x00050050, 0x00000007, 0x000001e9, 0x000001e7, 0x000001e7, 0x00050081, 0x00000007,
-    0x000001ea, 0x000001e2, 0x000001e9, 0x00050051, 0x00000006, 0x000001ec, 0x000001ea, 0x00000000,
-    0x00050051, 0x00000006, 0x000001ee, 0x000001ea, 0x00000001, 0x00050085, 0x00000006, 0x000001ef,
-    0x000001ec, 0x000001ee, 0x0006000c, 0x00000006, 0x000001f0, 0x00000001, 0x0000000a, 0x000001ef,
-    0x00050081, 0x00000007, 0x000001b9, 0x000001a8, 0x0000004a, 0x00050085, 0x00000007, 0x000001f4,
-    0x000001b9, 0x00000013, 0x0006000c, 0x00000007, 0x000001f5, 0x00000001, 0x0000000a, 0x000001f4,
-    0x00050081, 0x00000007, 0x000001f9, 0x000001f5, 0x00000232, 0x00050094, 0x00000006, 0x000001fa,
-    0x000001f5, 0x000001f9, 0x00050050, 0x00000007, 0x000001fc, 0x000001fa, 0x000001fa, 0x00050081,
-    0x00000007, 0x000001fd, 0x000001f5, 0x000001fc, 0x00050051, 0x00000006, 0x000001ff, 0x000001fd,
-    0x00000000, 0x00050051, 0x00000006, 0x00000201, 0x000001fd, 0x00000001, 0x00050085, 0x00000006,
-    0x00000202, 0x000001ff, 0x00000201, 0x0006000c, 0x00000006, 0x00000203, 0x00000001, 0x0000000a,
-    0x00000202, 0x00050081, 0x00000007, 0x000001bc, 0x000001a8, 0x00000050, 0x00050085, 0x00000007,
-    0x00000207, 0x000001bc, 0x00000013, 0x0006000c, 0x00000007, 0x00000208, 0x00000001, 0x0000000a,
-    0x00000207, 0x00050081, 0x00000007, 0x0000020c, 0x00000208, 0x00000232, 0x00050094, 0x00000006,
-    0x0000020d, 0x00000208, 0x0000020c, 0x00050050, 0x00000007, 0x0000020f, 0x0000020d, 0x0000020d,
-    0x00050081, 0x00000007, 0x00000210, 0x00000208, 0x0000020f, 0x00050051, 0x00000006, 0x00000212,
-    0x00000210, 0x00000000, 0x00050051, 0x00000006, 0x00000214, 0x00000210, 0x00000001, 0x00050085,
-    0x00000006, 0x00000215, 0x00000212, 0x00000214, 0x0006000c, 0x00000006, 0x00000216, 0x00000001,
-    0x0000000a, 0x00000215, 0x00050051, 0x00000006, 0x000001c1, 0x000001b2, 0x00000000, 0x0008000c,
-    0x00000006, 0x000001c2, 0x00000001, 0x0000002e, 0x000001dd, 0x000001f0, 0x000001c1, 0x0008000c,
-    0x00000006, 0x000001c7, 0x00000001, 0x0000002e, 0x00000203, 0x00000216, 0x000001c1, 0x00050051,
-    0x00000006, 0x000001c9, 0x000001b2, 0x00000001, 0x0008000c, 0x00000006, 0x000001ca, 0x00000001,
-    0x0000002e, 0x000001c2, 0x000001c7, 0x000001c9, 0x00050085, 0x00000006, 0x000000eb, 0x000000e9,
-    0x0000014d, 0x00050085, 0x00000006, 0x000000ee, 0x000000ec, 0x000001ca, 0x00050081, 0x00000006,
-    0x000000ef, 0x000000eb, 0x000000ee, 0x0008000c, 0x00000006, 0x000000f4, 0x00000001, 0x00000031,
-    0x000000f1, 0x000000f2, 0x000000d5, 0x00050083, 0x00000006, 0x000000f5, 0x00000042, 0x000000f4,
-    0x00050085, 0x00000006, 0x000000fa, 0x000000f8, 0x000000ef, 0x00050081, 0x00000006, 0x000000fb,
-    0x000000f7, 0x000000fa, 0x0008000c, 0x00000006, 0x000000fd, 0x00000001, 0x0000002e, 0x00000042,
-    0x000000fb, 0x000000f5, 0x0008004f, 0x00000063, 0x00000100, 0x000000d2, 0x000000d2, 0x00000000,
-    0x00000001, 0x00000002, 0x0005008e, 0x00000063, 0x00000102, 0x00000100, 0x000000fd, 0x00050085,
-    0x00000063, 0x00000104, 0x00000102, 0x000000c6, 0x0008000c, 0x00000006, 0x00000109, 0x00000001,
-    0x00000031, 0x00000106, 0x00000107, 0x000000d5, 0x00060050, 0x00000063, 0x00000114, 0x00000109,
-    0x00000109, 0x00000109, 0x0008000c, 0x00000063, 0x00000115, 0x00000001, 0x0000002e, 0x00000104,
-    0x0000010e, 0x00000114, 0x00050051, 0x00000006, 0x00000118, 0x000000d2, 0x00000003, 0x00050051,
-    0x00000006, 0x00000119, 0x00000115, 0x00000000, 0x00050051, 0x00000006, 0x0000011a, 0x00000115,
-    0x00000001, 0x00050051, 0x00000006, 0x0000011b, 0x00000115, 0x00000002, 0x00070050, 0x000000c7,
-    0x0000011c, 0x00000119, 0x0000011a, 0x0000011b, 0x00000118, 0x0003003e, 0x00000110, 0x0000011c,
-    0x000100fd, 0x00010038
-};
+const glm::vec3 kLightWorld(22.0f, 44.0f, 28.0f);
+
+// Shadow map settings, identical to GL3SceneGraphRenderer (gl3_renderer.cc) so both backends
+// produce the same shadows.
+constexpr uint32_t kShadowMapSize = 2048;
+constexpr float kShadowRadius = 40.0f;
+constexpr float kShadowZPadding = 60.0f;
+
+// OpenGL clip space (z in [-1,1], y up) -> Vulkan clip space (z in [0,1], y down).
+glm::mat4 glToVkClip() {
+    return glm::mat4(
+        glm::vec4(1.0f,  0.0f, 0.0f, 0.0f),
+        glm::vec4(0.0f, -1.0f, 0.0f, 0.0f),
+        glm::vec4(0.0f,  0.0f, 0.5f, 0.0f),
+        glm::vec4(0.0f,  0.0f, 0.5f, 1.0f));
+}
+
+// Orthographic light box fitted around a point ahead of the camera and snapped to whole
+// shadow-map texels (same as GL3SceneGraphRenderer::renderShadowPass / sdlgl3-wavefront
+// fitDirectionalShadowMatrix). Returns the OpenGL-convention light-space matrix.
+glm::mat4 fitDirectionalShadowMatrix(const glm::mat4& view) {
+    const glm::mat4 inv_view = glm::inverse(view);
+    const glm::vec3 cam_pos(inv_view[3]);
+    const glm::vec3 cam_fwd = -glm::normalize(glm::vec3(inv_view[2]));
+    const glm::vec3 light_dir = glm::normalize(kLightWorld);
+    const glm::vec3 light_up = std::abs(light_dir.y) > 0.99f ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+    glm::vec3 center = cam_pos + cam_fwd * (kShadowRadius * 0.6f);
+    const glm::mat4 light_rot = glm::lookAt(glm::vec3(0.0f), -light_dir, light_up);
+    glm::vec3 center_ls = glm::vec3(light_rot * glm::vec4(center, 1.0f));
+    const float texel = (2.0f * kShadowRadius) / static_cast<float>(kShadowMapSize);
+    center_ls.x = std::floor(center_ls.x / texel) * texel;
+    center_ls.y = std::floor(center_ls.y / texel) * texel;
+    center = glm::vec3(glm::inverse(light_rot) * glm::vec4(center_ls, 1.0f));
+    const float light_distance = kShadowRadius + kShadowZPadding;
+    return ShadowMap::computeLightSpaceMatrix(center + light_dir * light_distance, center, light_up,
+            kShadowRadius, 0.1f, 2.0f * light_distance);
+}
 
 } // namespace
 
@@ -338,6 +128,17 @@ VulkanRenderer::VulkanRenderer()
     , uniformBufferMemory(VK_NULL_HANDLE)
     , uniformBufferMapped(nullptr)
     , defaultTexture{}
+    , shadowSetLayout(VK_NULL_HANDLE)
+    , shadowDescriptorPool(VK_NULL_HANDLE)
+    , shadowDescriptorSet(VK_NULL_HANDLE)
+    , shadowRenderPass(VK_NULL_HANDLE)
+    , shadowPipeline(VK_NULL_HANDLE)
+    , shadowImage(VK_NULL_HANDLE)
+    , shadowImageMemory(VK_NULL_HANDLE)
+    , shadowImageView(VK_NULL_HANDLE)
+    , shadowSampler(VK_NULL_HANDLE)
+    , shadowFramebuffer(VK_NULL_HANDLE)
+    , shadowMapReady(false)
     , overlay_(nullptr)
     , hasFrustum(false)
     , renderStats{}
@@ -1425,7 +1226,7 @@ bool VulkanRenderer::createDescriptorSetLayout() {
     uboLayoutBinding.binding = 0;
     uboLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     uboLayoutBinding.descriptorCount = 1;
-    uboLayoutBinding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    uboLayoutBinding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutBinding samplerLayoutBinding{};
     samplerLayoutBinding.binding = 1;
@@ -1443,6 +1244,24 @@ bool VulkanRenderer::createDescriptorSetLayout() {
     VkResult res = vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &descriptorSetLayout);
     if (res != VK_SUCCESS) {
         LOGE("Failed to create descriptor set layout (VkResult %d)", res);
+        return false;
+    }
+
+    // Set 1: the directional shadow map, bound once per frame for the scene pipeline.
+    VkDescriptorSetLayoutBinding shadowBinding{};
+    shadowBinding.binding = 0;
+    shadowBinding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    shadowBinding.descriptorCount = 1;
+    shadowBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+    VkDescriptorSetLayoutCreateInfo shadowLayoutInfo{};
+    shadowLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    shadowLayoutInfo.bindingCount = 1;
+    shadowLayoutInfo.pBindings = &shadowBinding;
+
+    res = vkCreateDescriptorSetLayout(device, &shadowLayoutInfo, nullptr, &shadowSetLayout);
+    if (res != VK_SUCCESS) {
+        LOGE("Failed to create shadow descriptor set layout (VkResult %d)", res);
         return false;
     }
     return true;
@@ -1581,8 +1400,9 @@ bool VulkanRenderer::createGraphicsPipeline() {
 
     VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
     pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    pipelineLayoutInfo.setLayoutCount = 1;
-    pipelineLayoutInfo.pSetLayouts = &descriptorSetLayout;
+    const VkDescriptorSetLayout setLayouts[2] = { descriptorSetLayout, shadowSetLayout };
+    pipelineLayoutInfo.setLayoutCount = 2;
+    pipelineLayoutInfo.pSetLayouts = setLayouts;
     pipelineLayoutInfo.pushConstantRangeCount = 1;
     pipelineLayoutInfo.pPushConstantRanges = &pushConstantRange;
 
@@ -1610,7 +1430,25 @@ bool VulkanRenderer::createGraphicsPipeline() {
     pipelineInfo.renderPass = renderPass;
     pipelineInfo.subpass = 0;
 
+    // Two variants of the scene pipeline: shadows compiled in (specialization constant 0 = true)
+    // and compiled out (false), used while the Shadows toggle is off.
+    VkBool32 shadowsCompiledIn = VK_TRUE;
+    VkSpecializationMapEntry specEntry{};
+    specEntry.constantID = 0;
+    specEntry.offset = 0;
+    specEntry.size = sizeof(VkBool32);
+    VkSpecializationInfo specInfo{};
+    specInfo.mapEntryCount = 1;
+    specInfo.pMapEntries = &specEntry;
+    specInfo.dataSize = sizeof(VkBool32);
+    specInfo.pData = &shadowsCompiledIn;
+    shaderStages[1].pSpecializationInfo = &specInfo;
+
     res = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &graphicsPipeline);
+    if (res == VK_SUCCESS) {
+        shadowsCompiledIn = VK_FALSE;
+        res = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &graphicsPipelineNoShadows);
+    }
 
     vkDestroyShaderModule(device, vertShaderModule, nullptr);
     vkDestroyShaderModule(device, fragShaderModule, nullptr);
@@ -1700,7 +1538,10 @@ bool VulkanRenderer::createUniformBuffer() {
     FrameUBO initialUbo{};
     initialUbo.proj = glm::mat4(1.0f);
     initialUbo.view = glm::mat4(1.0f);
-    initialUbo.lightPos = glm::vec4(22.0f, 44.0f, 28.0f, 1.0f);
+    initialUbo.lightPos = glm::vec4(kLightWorld, 1.0f);
+    initialUbo.lightSpace = glm::mat4(1.0f);
+    initialUbo.lightDirWorld = glm::vec4(glm::normalize(kLightWorld), 0.0f);
+    initialUbo.shadowParams = glm::vec4(0.0f);
     std::memcpy(uniformBufferMapped, &initialUbo, sizeof(FrameUBO));
     return true;
 #else
@@ -1944,6 +1785,11 @@ bool VulkanRenderer::init(GLFWwindow* win) {
         cleanup();
         return false;
     }
+    if (!createShadowResources()) {
+        LOGE("Vulkan initialization failed at createShadowResources");
+        cleanup();
+        return false;
+    }
     if (!createCommandBuffers()) {
         LOGE("Vulkan initialization failed at createCommandBuffers");
         cleanup();
@@ -1976,6 +1822,7 @@ void VulkanRenderer::cleanup() {
             destroyTextureResource(pair.second);
         }
         textures.clear();
+        destroyShadowResources();
         destroyTextureResource(defaultTexture);
 
         if (uniformBufferMapped != nullptr && uniformBufferMemory != VK_NULL_HANDLE) {
@@ -2020,6 +1867,10 @@ void VulkanRenderer::cleanup() {
             vkDestroyPipeline(device, graphicsPipeline, nullptr);
             graphicsPipeline = VK_NULL_HANDLE;
         }
+        if (graphicsPipelineNoShadows != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, graphicsPipelineNoShadows, nullptr);
+            graphicsPipelineNoShadows = VK_NULL_HANDLE;
+        }
         if (pipelineLayout != VK_NULL_HANDLE) {
             vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
             pipelineLayout = VK_NULL_HANDLE;
@@ -2027,6 +1878,10 @@ void VulkanRenderer::cleanup() {
         if (descriptorSetLayout != VK_NULL_HANDLE) {
             vkDestroyDescriptorSetLayout(device, descriptorSetLayout, nullptr);
             descriptorSetLayout = VK_NULL_HANDLE;
+        }
+        if (shadowSetLayout != VK_NULL_HANDLE) {
+            vkDestroyDescriptorSetLayout(device, shadowSetLayout, nullptr);
+            shadowSetLayout = VK_NULL_HANDLE;
         }
         if (renderPass != VK_NULL_HANDLE) {
             vkDestroyRenderPass(device, renderPass, nullptr);
@@ -2069,6 +1924,349 @@ void VulkanRenderer::cleanup() {
     initialized = false;
     hasFrustum = false;
     renderStats = {};
+#endif
+}
+
+bool VulkanRenderer::createShadowResources() {
+#if defined(DROIDGFXSIM_HAS_VULKAN)
+    // Descriptor set 1 always exists so the scene pipeline has something valid bound; it points at
+    // the default white texture until (and unless) the shadow map is created.
+    VkDescriptorPoolSize poolSize{};
+    poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    poolSize.descriptorCount = 1;
+    VkDescriptorPoolCreateInfo poolInfo{};
+    poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    poolInfo.poolSizeCount = 1;
+    poolInfo.pPoolSizes = &poolSize;
+    poolInfo.maxSets = 1;
+    if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &shadowDescriptorPool) != VK_SUCCESS) {
+        LOGE("Failed to create shadow descriptor pool");
+        return false;
+    }
+    VkDescriptorSetAllocateInfo allocInfo{};
+    allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    allocInfo.descriptorPool = shadowDescriptorPool;
+    allocInfo.descriptorSetCount = 1;
+    allocInfo.pSetLayouts = &shadowSetLayout;
+    if (vkAllocateDescriptorSets(device, &allocInfo, &shadowDescriptorSet) != VK_SUCCESS) {
+        LOGE("Failed to allocate shadow descriptor set");
+        return false;
+    }
+    auto writeShadowDescriptor = [this](VkImageView view, VkSampler sampler) {
+        VkDescriptorImageInfo imageInfo{};
+        imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        imageInfo.imageView = view;
+        imageInfo.sampler = sampler;
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = shadowDescriptorSet;
+        write.dstBinding = 0;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = &imageInfo;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    };
+    writeShadowDescriptor(defaultTexture.view, defaultTexture.sampler);
+
+    // From here on a failure only disables shadows; the renderer keeps working without them.
+    auto disableShadows = [this](const char* why) {
+        LOGE("Vulkan shadows unavailable (%s); rendering without shadows", why);
+        destroyShadowMapResources();
+        return true;
+    };
+
+    // 1. Depth image that is both a depth attachment and sampled in the scene pass.
+    shadowFormat = VK_FORMAT_UNDEFINED;
+    const VkFormat candidates[] = { VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM };
+    for (VkFormat candidate : candidates) {
+        VkFormatProperties props{};
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, candidate, &props);
+        const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        if ((props.optimalTilingFeatures & need) == need) {
+            shadowFormat = candidate;
+            break;
+        }
+    }
+    if (shadowFormat == VK_FORMAT_UNDEFINED) return disableShadows("no sampled depth format");
+
+    createImage(kShadowMapSize, kShadowMapSize, shadowFormat, VK_IMAGE_TILING_OPTIMAL,
+                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, shadowImage, shadowImageMemory);
+    if (shadowImage == VK_NULL_HANDLE) return disableShadows("depth image");
+    shadowImageView = createImageView(shadowImage, shadowFormat, VK_IMAGE_ASPECT_DEPTH_BIT);
+    if (shadowImageView == VK_NULL_HANDLE) return disableShadows("depth image view");
+
+    // Nearest filtering + manual 16-tap PCF in the shader, as in the GL3 path. Outside the map
+    // reads as depth 1.0 (unshadowed).
+    VkSamplerCreateInfo samplerInfo{};
+    samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    samplerInfo.magFilter = VK_FILTER_NEAREST;
+    samplerInfo.minFilter = VK_FILTER_NEAREST;
+    samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+    samplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+    samplerInfo.maxLod = 0.0f;
+    if (vkCreateSampler(device, &samplerInfo, nullptr, &shadowSampler) != VK_SUCCESS) return disableShadows("sampler");
+
+    // 2. Depth-only render pass; leaves the map ready for sampling.
+    VkAttachmentDescription depthAttachment{};
+    depthAttachment.format = shadowFormat;
+    depthAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    depthAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    depthAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depthAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    depthAttachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    VkAttachmentReference depthRef{};
+    depthRef.attachment = 0;
+    depthRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 0;
+    subpass.pDepthStencilAttachment = &depthRef;
+
+    VkSubpassDependency deps[2]{};
+    // Previous frame's scene-pass reads finish before this frame's depth writes.
+    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    deps[0].dstSubpass = 0;
+    deps[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    deps[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    deps[0].dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    // Depth writes finish before the scene pass samples the map.
+    deps[1].srcSubpass = 0;
+    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    deps[1].srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    deps[1].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+
+    VkRenderPassCreateInfo rpInfo{};
+    rpInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    rpInfo.attachmentCount = 1;
+    rpInfo.pAttachments = &depthAttachment;
+    rpInfo.subpassCount = 1;
+    rpInfo.pSubpasses = &subpass;
+    rpInfo.dependencyCount = 2;
+    rpInfo.pDependencies = deps;
+    if (vkCreateRenderPass(device, &rpInfo, nullptr, &shadowRenderPass) != VK_SUCCESS) return disableShadows("render pass");
+
+    VkFramebufferCreateInfo fbInfo{};
+    fbInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    fbInfo.renderPass = shadowRenderPass;
+    fbInfo.attachmentCount = 1;
+    fbInfo.pAttachments = &shadowImageView;
+    fbInfo.width = kShadowMapSize;
+    fbInfo.height = kShadowMapSize;
+    fbInfo.layers = 1;
+    if (vkCreateFramebuffer(device, &fbInfo, nullptr, &shadowFramebuffer) != VK_SUCCESS) return disableShadows("framebuffer");
+
+    // 3. Depth-only pipeline (shares the scene pipeline layout: UBO in set 0, model push constant).
+    VkShaderModuleCreateInfo moduleInfo{};
+    moduleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    moduleInfo.codeSize = sizeof(kShadowDepthVertexShaderSpv);
+    moduleInfo.pCode = kShadowDepthVertexShaderSpv;
+    VkShaderModule vertModule = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(device, &moduleInfo, nullptr, &vertModule) != VK_SUCCESS) return disableShadows("shader module");
+
+    VkPipelineShaderStageCreateInfo stage{};
+    stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stage.stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stage.module = vertModule;
+    stage.pName = "main";
+
+    VkVertexInputBindingDescription binding{};
+    binding.binding = 0;
+    binding.stride = sizeof(scenegraph::Vertex);
+    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    VkVertexInputAttributeDescription attr{};
+    attr.binding = 0;
+    attr.location = 0;
+    attr.format = VK_FORMAT_R32G32B32_SFLOAT;
+    attr.offset = static_cast<uint32_t>(offsetof(scenegraph::Vertex, position));
+    VkPipelineVertexInputStateCreateInfo vertexInput{};
+    vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vertexInput.vertexBindingDescriptionCount = 1;
+    vertexInput.pVertexBindingDescriptions = &binding;
+    vertexInput.vertexAttributeDescriptionCount = 1;
+    vertexInput.pVertexAttributeDescriptions = &attr;
+
+    VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
+    inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+    VkViewport viewport{};
+    viewport.width = static_cast<float>(kShadowMapSize);
+    viewport.height = static_cast<float>(kShadowMapSize);
+    viewport.maxDepth = 1.0f;
+    VkRect2D scissor{};
+    scissor.extent = { kShadowMapSize, kShadowMapSize };
+    VkPipelineViewportStateCreateInfo viewportState{};
+    viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    viewportState.viewportCount = 1;
+    viewportState.pViewports = &viewport;
+    viewportState.scissorCount = 1;
+    viewportState.pScissors = &scissor;
+
+    // Both faces go into the map (open meshes and the one-sided terrain must cast too); a depth
+    // bias (as glPolygonOffset(1.5, 3.0) in GL3) plus the slope bias in the scene shader handle acne.
+    VkPipelineRasterizationStateCreateInfo rasterizer{};
+    rasterizer.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
+    rasterizer.lineWidth = 1.0f;
+    rasterizer.cullMode = VK_CULL_MODE_NONE;
+    rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rasterizer.depthBiasEnable = VK_TRUE;
+    rasterizer.depthBiasConstantFactor = 1.5f;
+    rasterizer.depthBiasSlopeFactor = 3.0f;
+
+    VkPipelineMultisampleStateCreateInfo multisampling{};
+    multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+    VkPipelineDepthStencilStateCreateInfo depthStencil{};
+    depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    depthStencil.depthTestEnable = VK_TRUE;
+    depthStencil.depthWriteEnable = VK_TRUE;
+    depthStencil.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+
+    VkPipelineColorBlendStateCreateInfo colorBlending{};
+    colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    colorBlending.attachmentCount = 0;
+
+    VkGraphicsPipelineCreateInfo pipelineInfo{};
+    pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    pipelineInfo.stageCount = 1;
+    pipelineInfo.pStages = &stage;
+    pipelineInfo.pVertexInputState = &vertexInput;
+    pipelineInfo.pInputAssemblyState = &inputAssembly;
+    pipelineInfo.pViewportState = &viewportState;
+    pipelineInfo.pRasterizationState = &rasterizer;
+    pipelineInfo.pMultisampleState = &multisampling;
+    pipelineInfo.pDepthStencilState = &depthStencil;
+    pipelineInfo.pColorBlendState = &colorBlending;
+    pipelineInfo.layout = pipelineLayout;
+    pipelineInfo.renderPass = shadowRenderPass;
+    pipelineInfo.subpass = 0;
+    VkResult res = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &shadowPipeline);
+    vkDestroyShaderModule(device, vertModule, nullptr);
+    if (res != VK_SUCCESS) return disableShadows("pipeline");
+
+    // 4. Put the map in the sampled layout once, cleared to the far plane, so frames that skip the
+    //    depth pass (shadows toggled off) still bind a valid image.
+    VkCommandBuffer cmd = beginSingleTimeCommands();
+    if (cmd == VK_NULL_HANDLE) return disableShadows("command buffer");
+    VkRenderPassBeginInfo rpBegin{};
+    rpBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rpBegin.renderPass = shadowRenderPass;
+    rpBegin.framebuffer = shadowFramebuffer;
+    rpBegin.renderArea.extent = { kShadowMapSize, kShadowMapSize };
+    VkClearValue clear{};
+    clear.depthStencil = { 1.0f, 0 };
+    rpBegin.clearValueCount = 1;
+    rpBegin.pClearValues = &clear;
+    vkCmdBeginRenderPass(cmd, &rpBegin, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdEndRenderPass(cmd);
+    endSingleTimeCommands(cmd);
+
+    writeShadowDescriptor(shadowImageView, shadowSampler);
+    shadowMapReady = true;
+    LOGI("Vulkan shadow map initialized (%ux%u, format %d)", kShadowMapSize, kShadowMapSize, static_cast<int>(shadowFormat));
+    return true;
+#else
+    return false;
+#endif
+}
+
+void VulkanRenderer::destroyShadowMapResources() {
+#if defined(DROIDGFXSIM_HAS_VULKAN)
+    shadowMapReady = false;
+    if (device == VK_NULL_HANDLE) return;
+    if (shadowPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, shadowPipeline, nullptr); shadowPipeline = VK_NULL_HANDLE; }
+    if (shadowFramebuffer != VK_NULL_HANDLE) { vkDestroyFramebuffer(device, shadowFramebuffer, nullptr); shadowFramebuffer = VK_NULL_HANDLE; }
+    if (shadowRenderPass != VK_NULL_HANDLE) { vkDestroyRenderPass(device, shadowRenderPass, nullptr); shadowRenderPass = VK_NULL_HANDLE; }
+    if (shadowSampler != VK_NULL_HANDLE) { vkDestroySampler(device, shadowSampler, nullptr); shadowSampler = VK_NULL_HANDLE; }
+    if (shadowImageView != VK_NULL_HANDLE) { vkDestroyImageView(device, shadowImageView, nullptr); shadowImageView = VK_NULL_HANDLE; }
+    if (shadowImage != VK_NULL_HANDLE) { vkDestroyImage(device, shadowImage, nullptr); shadowImage = VK_NULL_HANDLE; }
+    if (shadowImageMemory != VK_NULL_HANDLE) { vkFreeMemory(device, shadowImageMemory, nullptr); shadowImageMemory = VK_NULL_HANDLE; }
+#endif
+}
+
+void VulkanRenderer::destroyShadowResources() {
+#if defined(DROIDGFXSIM_HAS_VULKAN)
+    destroyShadowMapResources();
+    if (device != VK_NULL_HANDLE && shadowDescriptorPool != VK_NULL_HANDLE) {
+        vkDestroyDescriptorPool(device, shadowDescriptorPool, nullptr); // frees shadowDescriptorSet
+    }
+    shadowDescriptorPool = VK_NULL_HANDLE;
+    shadowDescriptorSet = VK_NULL_HANDLE;
+#endif
+}
+
+void VulkanRenderer::recordShadowNodeDraw(VkCommandBuffer cmd, scenegraph::Node* node, const glm::mat4& parentModel) {
+#if defined(DROIDGFXSIM_HAS_VULKAN)
+    if (!node) return;
+    glm::mat4 currentModel = parentModel;
+    if (node->type == scenegraph::NodeType::Transform) {
+        currentModel = parentModel * static_cast<scenegraph::TransformNode*>(node)->matrix;
+    } else if (node->type == scenegraph::NodeType::Geometry) {
+        // No camera-frustum culling here: casters outside the view still cast into it.
+        auto* gn = static_cast<scenegraph::GeometryNode*>(node);
+        if (!gn->vertex_data.empty()) {
+            ensureMeshBuffers(gn);
+            auto it = meshBuffers.find(gn);
+            if (it != meshBuffers.end() && it->second.vertexBuffer != VK_NULL_HANDLE) {
+                PushConstantBlock pc{};
+                pc.model = currentModel;
+                vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PushConstantBlock), &pc);
+                VkBuffer vertexBuffers[] = { it->second.vertexBuffer };
+                VkDeviceSize offsets[] = { 0 };
+                vkCmdBindVertexBuffers(cmd, 0, 1, vertexBuffers, offsets);
+                if (it->second.indexBuffer != VK_NULL_HANDLE && it->second.indexCount > 0) {
+                    vkCmdBindIndexBuffer(cmd, it->second.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                    vkCmdDrawIndexed(cmd, it->second.indexCount, 1, 0, 0, 0);
+                } else {
+                    vkCmdDraw(cmd, it->second.vertexCount, 1, 0, 0);
+                }
+            }
+        }
+    }
+    for (scenegraph::Node* child : node->children) {
+        recordShadowNodeDraw(cmd, child, currentModel);
+    }
+#else
+    (void)cmd; (void)node; (void)parentModel;
+#endif
+}
+
+void VulkanRenderer::recordShadowPass(VkCommandBuffer cmd, scenegraph::Node* rootNode) {
+#if defined(DROIDGFXSIM_HAS_VULKAN)
+    VkRenderPassBeginInfo rpBegin{};
+    rpBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rpBegin.renderPass = shadowRenderPass;
+    rpBegin.framebuffer = shadowFramebuffer;
+    rpBegin.renderArea.extent = { kShadowMapSize, kShadowMapSize };
+    VkClearValue clear{};
+    clear.depthStencil = { 1.0f, 0 };
+    rpBegin.clearValueCount = 1;
+    rpBegin.pClearValues = &clear;
+    vkCmdBeginRenderPass(cmd, &rpBegin, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline);
+    // Set 0 carries the frame UBO (lightSpace); any texture's set works since the depth shader
+    // does not sample.
+    if (defaultTexture.descriptorSet != VK_NULL_HANDLE) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+                                0, 1, &defaultTexture.descriptorSet, 0, nullptr);
+    }
+    recordShadowNodeDraw(cmd, rootNode, glm::mat4(1.0f));
+    vkCmdEndRenderPass(cmd);
+#else
+    (void)cmd; (void)rootNode;
 #endif
 }
 
@@ -2162,22 +2360,25 @@ void VulkanRenderer::recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageInde
     if (camera != nullptr) {
         frustum.update(camera->projection_matrix * camera->modelview_matrix);
     }
+    // Runtime toggle (ImGui "Shadows" checkbox / --no-shadows): when off, the depth pass is
+    // skipped entirely and the scene shader does not sample the shadow map.
+    const bool shadowPass = droidgfxsim::shadowsEnabled() && shadowMapReady &&
+                            rootNode != nullptr && camera != nullptr;
     if (uniformBufferMapped != nullptr) {
         FrameUBO ubo{};
-        const glm::mat4 glToVkClip(
-            glm::vec4(1.0f,  0.0f, 0.0f, 0.0f),
-            glm::vec4(0.0f, -1.0f, 0.0f, 0.0f),
-            glm::vec4(0.0f,  0.0f, 0.5f, 0.0f),
-            glm::vec4(0.0f,  0.0f, 0.5f, 1.0f)
-        );
+        const glm::mat4 clipFix = glToVkClip();
         if (camera != nullptr) {
-            ubo.proj = glToVkClip * camera->projection_matrix;
+            ubo.proj = clipFix * camera->projection_matrix;
             ubo.view = camera->modelview_matrix;
+            ubo.lightSpace = clipFix * fitDirectionalShadowMatrix(camera->modelview_matrix);
         } else {
-            ubo.proj = glToVkClip;
+            ubo.proj = clipFix;
             ubo.view = glm::mat4(1.0f);
+            ubo.lightSpace = glm::mat4(1.0f);
         }
-        ubo.lightPos = glm::vec4(22.0f, 44.0f, 28.0f, 1.0f);
+        ubo.lightPos = glm::vec4(kLightWorld, 1.0f);
+        ubo.lightDirWorld = glm::vec4(glm::normalize(kLightWorld), 0.0f);
+        ubo.shadowParams = glm::vec4(shadowPass ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
         std::memcpy(uniformBufferMapped, &ubo, sizeof(FrameUBO));
     }
 
@@ -2187,6 +2388,10 @@ void VulkanRenderer::recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageInde
     if (vkBeginCommandBuffer(cmd, &beginInfo) != VK_SUCCESS) {
         LOGE("Failed to begin recording Vulkan command buffer");
         return;
+    }
+
+    if (shadowPass) {
+        recordShadowPass(cmd, rootNode);
     }
 
     VkRenderPassBeginInfo renderPassInfo{};
@@ -2203,7 +2408,8 @@ void VulkanRenderer::recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageInde
     renderPassInfo.pClearValues = clearValues;
 
     vkCmdBeginRenderPass(cmd, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                      (shadowPass || graphicsPipelineNoShadows == VK_NULL_HANDLE) ? graphicsPipeline : graphicsPipelineNoShadows);
 
     VkViewport viewport{};
     viewport.x = 0.0f;
@@ -2218,6 +2424,11 @@ void VulkanRenderer::recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageInde
     scissor.offset = {0, 0};
     scissor.extent = swapChainExtent;
     vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+    if (shadowDescriptorSet != VK_NULL_HANDLE) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+                                1, 1, &shadowDescriptorSet, 0, nullptr);
+    }
 
     VkDescriptorSet boundDescriptorSet = VK_NULL_HANDLE;
     if (defaultTexture.descriptorSet != VK_NULL_HANDLE) {

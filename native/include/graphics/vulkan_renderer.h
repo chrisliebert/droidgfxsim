@@ -154,6 +154,21 @@ private:
         VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
     };
     TextureResource defaultTexture;
+
+    // Directional shadow map (same technique and settings as the GL3 ShadowMap path).
+    VkDescriptorSetLayout shadowSetLayout;    // set 1: shadow map sampler
+    VkDescriptorPool shadowDescriptorPool;
+    VkDescriptorSet shadowDescriptorSet;
+    VkRenderPass shadowRenderPass;
+    VkPipeline shadowPipeline;
+    VkImage shadowImage;
+    VkDeviceMemory shadowImageMemory;
+    VkImageView shadowImageView;
+    VkSampler shadowSampler;
+    VkFramebuffer shadowFramebuffer;
+    VkFormat shadowFormat{};
+    bool shadowMapReady;
+    VkPipeline graphicsPipelineNoShadows = VK_NULL_HANDLE; // scene pipeline with the shadow lookup compiled out
     std::map<std::string, TextureResource> textures;
     ImGuiOverlay* overlay_;
     Frustum frustum;
@@ -183,6 +198,11 @@ private:
     void copyBufferToImage(VkBuffer buffer, VkImage image, uint32_t width, uint32_t height);
     bool createTextureFromRGBA(const unsigned char* rgbaPixels, uint32_t width, uint32_t height, TextureResource& outTex);
     void destroyTextureResource(TextureResource& tex);
+    bool createShadowResources();
+    void destroyShadowMapResources();
+    void destroyShadowResources();
+    void recordShadowPass(VkCommandBuffer cmd, scenegraph::Node* rootNode);
+    void recordShadowNodeDraw(VkCommandBuffer cmd, scenegraph::Node* node, const glm::mat4& parentModel);
     void cleanupSwapChain();
     bool recreateSwapChain();
     void ensureMeshBuffers(scenegraph::GeometryNode* geomNode);
