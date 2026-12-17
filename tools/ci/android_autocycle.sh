@@ -8,7 +8,7 @@ OUT=${2:-ci-out/android}
 STEP_SECONDS=${STEP_SECONDS:-12}
 SETTLE_SECONDS=${SETTLE_SECONDS:-5}
 PKG=com.android.glappjni
-TOTAL_STEPS=8   # startup, 4 presets, shadows off, shadows on, done
+TOTAL_STEPS=8   # startup, shadows off, shadows on, 4 presets, done
 mkdir -p "$OUT"
 
 adb wait-for-device

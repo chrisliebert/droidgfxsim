@@ -5,7 +5,7 @@
 // iOS with the launch argument "-DGSAutoCycle <seconds>". Each step logs one "DGS_AUTOCYCLE" line
 // so automated tests (GitHub Actions emulator/simulator jobs) know when to take a screenshot.
 //
-// Steps: 0 = startup scene, 1..N = each scene preset, then shadows off, shadows on, done.
+// Steps: 0 = startup scene, 1 = shadows off, 2 = shadows on, then each scene preset, then done.
 
 #ifndef _DROIDGFXSIM_PRESET_AUTOCYCLE_H_
 #define _DROIDGFXSIM_PRESET_AUTOCYCLE_H_
@@ -51,18 +51,18 @@ public:
         const int presets = ScenePresets::getPresetCount();
         if (step_ == 0) {
             log("step=0 action=startup ok=1 shadows=%d", shadowsEnabled() ? 1 : 0);
-        } else if (step_ <= presets) {
-            const int preset = step_ - 1;
+        } else if (step_ == 1) {
+            setShadowsEnabled(false); // on/off pair on the startup (terrain) scene
+            log("step=%d action=shadows ok=1 shadows=%d", step_, shadowsEnabled() ? 1 : 0);
+        } else if (step_ == 2) {
+            setShadowsEnabled(true);
+            log("step=%d action=shadows ok=1 shadows=%d", step_, shadowsEnabled() ? 1 : 0);
+        } else if (step_ <= presets + 2) {
+            const int preset = step_ - 3;
             const bool ok = app->loadScenePreset(preset);
             if (renderer) renderer->onSceneReloaded(app->images);
             log("step=%d action=preset index=%d name=%s ok=%d", step_, preset,
                 ScenePresets::getPresetName(preset), ok ? 1 : 0);
-        } else if (step_ == presets + 1) {
-            setShadowsEnabled(false);
-            log("step=%d action=shadows ok=1 shadows=%d", step_, shadowsEnabled() ? 1 : 0);
-        } else if (step_ == presets + 2) {
-            setShadowsEnabled(true);
-            log("step=%d action=shadows ok=1 shadows=%d", step_, shadowsEnabled() ? 1 : 0);
         } else {
             log("step=%d action=done ok=1", step_);
             active_ = false;
