@@ -699,14 +699,15 @@ void GL3SceneGraphRenderer::drawSkybox(Camera* camera) {
 		return;
 	}
 
-	// Save state we change.
-	GLint prev_program = 0, prev_vao = 0, prev_depth_func = GL_LESS, prev_active_tex = GL_TEXTURE0;
+	// Save state we change. Depth func and depth write mask are NOT read back with glGet*: in Chrome/WebGL
+	// those queries are not cached on the client, so each one is a synchronous round trip that stalls until
+	// the GPU process has drained every command issued so far this frame (the shadow pass and the whole
+	// opaque pass). The renderer never changes them outside this function, so restore the GL defaults
+	// (GL_LESS, depth writes on) instead.
+	GLint prev_program = 0, prev_vao = 0, prev_active_tex = GL_TEXTURE0;
 	glGetIntegerv(GL_CURRENT_PROGRAM, &prev_program);
 	glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
-	glGetIntegerv(GL_DEPTH_FUNC, &prev_depth_func);
 	glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active_tex);
-	GLboolean depth_mask = GL_TRUE;
-	glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask);
 	const GLboolean cull_enabled = glIsEnabled(GL_CULL_FACE);
 	const GLboolean depth_enabled = glIsEnabled(GL_DEPTH_TEST);
 
@@ -739,8 +740,8 @@ void GL3SceneGraphRenderer::drawSkybox(Camera* camera) {
 	glActiveTexture(static_cast<GLenum>(prev_active_tex));
 
 	// Restore depth state.
-	glDepthMask(depth_mask);
-	glDepthFunc(static_cast<GLenum>(prev_depth_func));
+	glDepthMask(GL_TRUE);
+	glDepthFunc(GL_LESS);
 	if (!depth_enabled) glDisable(GL_DEPTH_TEST);
 	if (cull_enabled) glEnable(GL_CULL_FACE);
 	glUseProgram(static_cast<GLuint>(prev_program));

@@ -1627,6 +1627,16 @@ void Simulation::addPhysicsConvexHullNode(TransformNode* trans_node, float mass)
 	for (scenegraph::Node* child : trans_node->children) {
 		populateConvexHullShapeFromNode(child, convex_hull_shape, identity);
 	}
+	// populateConvexHullShapeFromNode adds one point per index (three per triangle, so every vertex
+	// several times over): 2400 points for the rook, 1728 for the torus. Bullet's GJK support function
+	// is a linear scan over all hull points and runs for every terrain triangle and every contact pair
+	// each substep, so those raw point clouds made CPU physics the dominant per-frame cost on the web.
+	// Reduce the cloud to its exact convex hull vertices (same collision shape, far fewer points).
+	const int raw_points = convex_hull_shape->getNumPoints();
+	convex_hull_shape->optimizeConvexHull();
+	convex_hull_shape->recalcLocalAabb();
+	LOGI("ConvexHull %s: %d input points -> %d hull vertices", trans_node->name.c_str(),
+			raw_points, convex_hull_shape->getNumPoints());
 	if (mass > 0.0f) {
 		convex_hull_shape->setMargin(0.01f);
 	}
