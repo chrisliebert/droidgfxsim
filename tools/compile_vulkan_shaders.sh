@@ -32,5 +32,7 @@ compile() { # <source> <array name>
     compile scene.vert kVertexShaderSpv
     compile scene.frag kFragmentShaderSpv
     compile shadow_depth.vert kShadowDepthVertexShaderSpv
+    compile skybox.vert kSkyboxVertexShaderSpv
+    compile skybox.frag kSkyboxFragmentShaderSpv
 } > "$OUT"
 echo "Wrote $OUT"

@@ -24,7 +24,7 @@ public:
     virtual void render(scenegraph::Node* node, Camera* camera) = 0;
     virtual RenderStats getRenderStats() const { return {}; }
     // Directory (relative to the assets root) holding cubemap faces px/nx/py/ny/pz/nz (.jpg/.png).
-    // Empty disables the skybox (clear colour shows). Only the GL3 renderer implements this.
+    // Empty disables the skybox (clear colour shows). The GL3 renderer and the Vulkan renderer implement this.
     virtual void setSkyboxDirectory(const std::string& dir) { (void)dir; }
     // Asset manager used to read skybox faces (Android needs the app's AAssetManager-backed instance).
     virtual void setSkyboxAssetManager(AssetManager* mgr) { (void)mgr; }
