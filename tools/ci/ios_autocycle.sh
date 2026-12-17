@@ -36,7 +36,7 @@ for step in $(seq 0 $((TOTAL_STEPS - 1))); do
     status=1
     break
   fi
-  echo "$found"
+  echo "$(date +%T) $found"
   case "$found" in *"ok=0"*) echo "::error::step $step failed: $found"; status=1 ;; esac
   case "$found" in *"action=done"*) break ;; esac
   sleep "$SETTLE_SECONDS"
@@ -45,6 +45,7 @@ for step in $(seq 0 $((TOTAL_STEPS - 1))); do
   [ "$label" = "preset" ] && label="preset-$(echo "$found" | sed -E 's/.*name=([^ ]+).*/\1/')"
   [ "$label" = "shadows" ] && label="shadows-$(echo "$found" | sed -E 's/.*shadows=([01]).*/\1/')"
   xcrun simctl io "$DEV" screenshot "$OUT/step${name}-${label}.png"
+  echo "$(date +%T) screenshot step${name}-${label}.png"
 done
 
 sleep 2

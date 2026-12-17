@@ -35,7 +35,7 @@ for step in $(seq 0 $((TOTAL_STEPS - 1))); do
     status=1
     break
   fi
-  echo "$found"
+  echo "$(date +%T) $found"
   case "$found" in *"ok=0"*) echo "::error::step $step failed: $found"; status=1 ;; esac
   case "$found" in *"action=done"*) break ;; esac
   sleep "$SETTLE_SECONDS"

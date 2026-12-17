@@ -572,12 +572,8 @@ void GL3SceneGraphRenderer::drawSkybox(Camera* camera) {
 	if (skybox_dir.empty() || camera == nullptr) {
 		return;
 	}
-	// Never draw the sky into an off-screen framebuffer (e.g. a shadow-map depth pass).
-	GLint bound_fbo = 0;
-	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound_fbo);
-	if (bound_fbo != 0) {
-		return;
-	}
+	// Only the main color pass calls this (never a shadow-map depth pass). Do not test for
+	// framebuffer 0 here: iOS GLKView renders the main pass into its own non-zero FBO.
 
 	if (skybox_loaded_dir != skybox_dir) {
 		loadSkyboxCubemap(skybox_dir);

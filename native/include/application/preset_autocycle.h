@@ -36,8 +36,15 @@ public:
     // Call on the GL thread once per frame, before rendering.
     void tick(Application* app, IRenderer* renderer) {
         if (!active_ || !app) return;
+        ++frames_;
         const auto now = Clock::now();
-        if (std::chrono::duration<double>(now - last_).count() < step_seconds_) return;
+        const double elapsed = std::chrono::duration<double>(now - last_).count();
+        if (elapsed < step_seconds_) return;
+        if (step_ >= 0) {
+            // Frames drawn during the previous step: shows whether rendering kept up (fps).
+            log("step=%d frames=%d fps=%.1f", step_, frames_ - 1, (frames_ - 1) / elapsed);
+        }
+        frames_ = 1;
         last_ = now;
         ++step_;
 
@@ -75,6 +82,7 @@ private:
 
     bool active_ = false;
     int step_ = -1;
+    int frames_ = 0;
     double step_seconds_ = 0.0;
     Clock::time_point last_{};
 };
