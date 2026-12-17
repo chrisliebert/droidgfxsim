@@ -821,6 +821,7 @@ int main(int argc, char** argv) {
 		if (strcmp(argv[i], "--vulkan") == 0) force_vulkan = true;
 		if (strcmp(argv[i], "--gpu-physics") == 0) force_gpu_physics = true;
 		if (strcmp(argv[i], "--headless") == 0) headless = true;
+		if (strcmp(argv[i], "--no-shadows") == 0) droidgfxsim::setShadowsEnabled(false);
 	}
 	desired_gpu_physics = force_gpu_physics;
 
