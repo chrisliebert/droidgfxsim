@@ -5,7 +5,7 @@
 set -u
 APP=$1
 OUT=${2:-ci-out/ios}
-STEP_SECONDS=${STEP_SECONDS:-30}  # simctl screenshots can take 20+ s on CI
+STEP_SECONDS=${STEP_SECONDS:-50}  # simctl screenshots took up to 41 s on CI (GLES at ~1 fps with shadows)
 SETTLE_SECONDS=${SETTLE_SECONDS:-5}
 BUNDLE=com.droidgfxsim.app
 TOTAL_STEPS=8

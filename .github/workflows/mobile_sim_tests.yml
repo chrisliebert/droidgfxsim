@@ -27,6 +27,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle   # fewer Maven Central fetches (CI has hit HTTP 429 there)
 
       - name: Install Android SDK packages
         run: |
