@@ -403,6 +403,7 @@
         <input type="range" id="c-rate" min="0" max="1000" step="1"></div>
       <div class="slider"><div class="top"><label for="c-pool">Pool limit</label><span class="val" id="v-pool"></span></div>
         <input type="range" id="c-pool" min="20" max="2000" step="10"></div>
+      <div class="row"><label for="c-shadows">Shadows</label><input type="checkbox" id="c-shadows" checked></div>
       <div class="row"><label for="c-imgui">Advanced (ImGui panels)</label><input type="checkbox" id="c-imgui"></div>
       <div class="hint">Drag on the 3D view with one finger to look around. The ImGui panels hold every engine setting.</div>
     </div>
@@ -705,10 +706,12 @@
       function sliderToRate(v) { return SPAWN_MIN * Math.pow(SPAWN_MAX / SPAWN_MIN, v / 1000); }
       var cRate = document.getElementById('c-rate'), cPool = document.getElementById('c-pool');
       var cCascade = document.getElementById('c-cascade');
+      var cShadows = document.getElementById('c-shadows');
       function readEngineState() {
         if (!engineCallsOk || !eng('droidgfx_is_ready', 'number')) return;
         var active = document.activeElement;
         if (active !== cCascade) cCascade.checked = !!eng('droidgfx_get_cascade', 'number');
+        if (active !== cShadows) cShadows.checked = !!eng('sim_get_shadows_enabled', 'number');
         var rate = eng('droidgfx_get_spawn_rate', 'number');
         if (active !== cRate) cRate.value = rateToSlider(rate);
         document.getElementById('v-rate').textContent = rate.toFixed(1) + ' obj/s';
@@ -740,6 +743,7 @@
         fab.addEventListener('touchstart', function(e) { e.preventDefault(); e.stopPropagation(); eng('droidgfx_fire'); }, { passive: false });
         fab.addEventListener('click', function(e) { e.preventDefault(); eng('droidgfx_fire'); });
       })();
+      cShadows.addEventListener('change', function() { eng('sim_set_shadows_enabled', null, ['number'], [cShadows.checked ? 1 : 0]); readEngineState(); });
       cCascade.addEventListener('change', function() { eng('droidgfx_set_cascade', null, ['number'], [cCascade.checked ? 1 : 0]); readEngineState(); });
       cRate.addEventListener('input', function() { eng('droidgfx_set_spawn_rate', null, ['number'], [sliderToRate(+cRate.value)]); readEngineState(); });
       cPool.addEventListener('input', function() { eng('droidgfx_set_pool_limit', null, ['number'], [+cPool.value]); readEngineState(); });

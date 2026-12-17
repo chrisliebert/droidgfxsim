@@ -16,4 +16,6 @@ public class GLAppJNILib {
     public static native void resize(int width, int height);
     public static native void update();
     public static native void destroy();
+    // Seconds per step for the opt-in preset walk-through (0 = off). See preset_autocycle.h.
+    public static native void setAutoCycle(float seconds);
 }

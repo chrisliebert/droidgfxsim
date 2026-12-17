@@ -20,6 +20,7 @@
 #include "graphics/gl3_renderer.h"
 #include "graphics/particle_system.h"
 #include "graphics/imgui_overlay.h"
+#include "graphics/shadow_map.h"
 #include "physics/raycast_picker.h"
 #include "physics/projectile_spawner.h"
 #include <imgui.h>
@@ -111,6 +112,10 @@ static void syncSimulationPhysicsBackend(Simulation* simulation) {
 		simulation->setPhysicsBackend(desired_gpu_physics);
 	}
 }
+
+// Set when a scene preset replaced the scene graph; the render loop then lets the renderer drop
+// GPU caches keyed by the destroyed scene nodes and upload the new scene's textures.
+static bool g_scene_reloaded = false;
 
 static bool loadScenePresetWithSync(int preset_index) {
 	if (!application) {
@@ -251,16 +256,16 @@ void keyboardFunc(GLFWwindow* window, int key, int scancode, int action, int mod
 				LOGI("Continuous Cascade Mode %s", application->cascade_mode_active ? "ENABLED" : "DISABLED");
 			}
 			if (key == GLFW_KEY_1 && action == GLFW_PRESS) {
-				if (loadScenePresetWithSync(0)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(0)) { syncVulkanSceneResources(); g_scene_reloaded = true; }
 			}
 			if (key == GLFW_KEY_2 && action == GLFW_PRESS) {
-				if (loadScenePresetWithSync(1)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(1)) { syncVulkanSceneResources(); g_scene_reloaded = true; }
 			}
 			if (key == GLFW_KEY_3 && action == GLFW_PRESS) {
-				if (loadScenePresetWithSync(2)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(2)) { syncVulkanSceneResources(); g_scene_reloaded = true; }
 			}
 			if (key == GLFW_KEY_4 && action == GLFW_PRESS) {
-				if (loadScenePresetWithSync(3)) syncVulkanSceneResources();
+				if (loadScenePresetWithSync(3)) { syncVulkanSceneResources(); g_scene_reloaded = true; }
 			}
 			if (key == GLFW_KEY_0 && action == GLFW_PRESS) {
 				delete application;
@@ -427,8 +432,16 @@ static void applyPendingControls(bool& reset_vk_cache, bool& switch_backend_requ
 	}
 	if (controls.preset_changed) {
 		controls.preset_changed = false;
-		if (loadScenePresetWithSync(controls.selected_preset)) {
+		// The combo lists "Default Scene" first, then the four presets, so combo index N is preset N-1.
+		// Passing the combo index straight through loaded the wrong preset and made "Stress Test"
+		// (index 4) an invalid preset index.
+		if (controls.selected_preset <= 0) {
+			// Same as the '0' key: drop the application so the default scene is rebuilt.
+			delete application;
+			application = nullptr;
+		} else if (application && loadScenePresetWithSync(controls.selected_preset - 1)) {
 			reset_vk_cache = true;
+			g_scene_reloaded = true;
 		}
 	}
 	if (application && application->camera &&
@@ -631,6 +644,8 @@ EMSCRIPTEN_KEEPALIVE void droidgfx_clear_particles() { particle_system.clear(); 
 EMSCRIPTEN_KEEPALIVE double droidgfx_get_fps() { return g_last_frame_time > 0.0001 ? 1.0 / g_last_frame_time : 0.0; }
 EMSCRIPTEN_KEEPALIVE int droidgfx_get_body_count() { return application ? application->getRigidBodyCount() : 0; }
 EMSCRIPTEN_KEEPALIVE int droidgfx_get_particle_count() { return static_cast<int>(particle_system.getActiveCount()); }
+EMSCRIPTEN_KEEPALIVE void sim_set_shadows_enabled(int on) { droidgfxsim::setShadowsEnabled(on != 0); }
+EMSCRIPTEN_KEEPALIVE int sim_get_shadows_enabled() { return droidgfxsim::shadowsEnabled() ? 1 : 0; }
 }
 #endif
 
@@ -988,6 +1003,11 @@ int main(int argc, char** argv) {
 
 			if (!state.window) {
 				return false;
+			}
+
+			if (application && state.renderer && g_scene_reloaded) {
+				g_scene_reloaded = false;
+				state.renderer->onSceneReloaded(application->images);
 			}
 
 			if (application && state.renderer) {

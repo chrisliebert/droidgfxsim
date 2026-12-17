@@ -1,4 +1,5 @@
 <?xml version="1.0" ?>
+<skybox dir="skybox"/>
 <!-- Rolling spheres, tumbling cylinders, bouncing boxes, and convex hulls rolling down incline planes -->
 <WavefrontFile filename="models.obj">
 	<!-- Static Arena & Incline Ramp Platforms -->

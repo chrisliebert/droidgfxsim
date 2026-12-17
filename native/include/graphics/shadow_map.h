@@ -19,6 +19,7 @@ private:
     int shadow_width = 2048;
     int shadow_height = 2048;
     GLint prev_viewport[4] = {0, 0, 0, 0};
+    GLint prev_fbo = 0; // framebuffer to return to after the depth pass (non-zero on iOS GLKView)
     bool initialized = false;
 
     glm::mat4 light_space_matrix = glm::mat4(1.0f);
@@ -50,16 +51,17 @@ public:
         float nearPlane = 1.0f,
         float farPlane = 100.0f);
 
-    // Prepare FBO and state for rendering shadow depth pass
-    void beginDepthPass(
+    // Prepare FBO and state for rendering shadow depth pass. Returns false (and changes no GL
+    // state) when shadows are disabled at runtime or the FBO cannot be created.
+    bool beginDepthPass(
         const glm::vec3& lightPos,
         const glm::vec3& targetPos = glm::vec3(0.0f, 0.0f, 0.0f),
         float orthoSize = 30.0f,
         float nearPlane = 1.0f,
         float farPlane = 100.0f);
 
-    // Begin depth pass using currently configured light space matrix
-    void beginDepthPass();
+    // Begin depth pass using currently configured light space matrix (see above for the result)
+    bool beginDepthPass();
 
     // Finish depth pass and restore previous viewport and back-face culling
     void endDepthPass(int restore_viewport_w = 0, int restore_viewport_h = 0);
@@ -83,5 +85,12 @@ public:
     const glm::vec3& getLightPos() const { return current_light_pos; }
     bool isInitialized() const { return initialized; }
 };
+
+// Runtime shadows on/off toggle, shared by the web controls drawer (sim_set_shadows_enabled /
+// sim_get_shadows_enabled), the ImGui "Shadows" checkbox and the renderers.
+namespace droidgfxsim {
+bool shadowsEnabled();
+void setShadowsEnabled(bool enabled);
+}
 
 #endif // _SHADOW_MAP_H_

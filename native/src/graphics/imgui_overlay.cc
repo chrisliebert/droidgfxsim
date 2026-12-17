@@ -1,6 +1,7 @@
 // Copyright (C) 2017-2026 Chris Liebert
 
 #include "graphics/imgui_overlay.h"
+#include "graphics/shadow_map.h"
 #include "common/log.h"
 #include <algorithm>
 #include <cmath>
@@ -430,6 +431,11 @@ void ImGuiOverlay::renderHUD(const TelemetryData& data) {
             float lp[3] = {controls.light_pos.x, controls.light_pos.y, controls.light_pos.z};
             if (ImGui::SliderFloat3("Light Position", lp, -50.0f, 50.0f, "%.1f")) {
                 controls.light_pos = glm::vec3(lp[0], lp[1], lp[2]);
+            }
+
+            bool shadows_on = droidgfxsim::shadowsEnabled();
+            if (ImGui::Checkbox("Shadows", &shadows_on)) {
+                droidgfxsim::setShadowsEnabled(shadows_on);
             }
 
             ImGui::SliderFloat("Ambient Intensity", &controls.ambient_intensity, 0.0f, 1.0f, "%.2f");

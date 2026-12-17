@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -148,11 +149,15 @@ bool ScenePresets::loadPreset(int preset_index, Application* app, Simulation* si
         }
 
         if (!xml_text.empty()) {
-            rapidxml::xml_document<> doc;
+            // rapidxml::xml_document embeds a 64 KiB static memory pool. As a stack local it made this whole
+            // function reserve ~64 KiB of stack on every call (even when an Application is passed and this
+            // branch never runs), which overflowed the 64 KiB default Emscripten stack and crashed the web
+            // build while the preset XML was being opened in Application::loadXML. Keep it on the heap.
+            auto doc = std::make_unique<rapidxml::xml_document<>>();
             std::vector<char> xml_buf(xml_text.begin(), xml_text.end());
             xml_buf.push_back('\0');
-            doc.parse<0>(xml_buf.data());
-            target_sim->parseXMLNode(doc.first_node(), nullptr);
+            doc->parse<0>(xml_buf.data());
+            target_sim->parseXMLNode(doc->first_node(), nullptr);
         }
 #else
         LOGE("ScenePresets::loadPreset: Isolated preset load without Application requires AAssetManager on Android");

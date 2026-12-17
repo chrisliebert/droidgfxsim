@@ -71,7 +71,9 @@ bool ShadowMap::init(int width, int height) {
     // 1. Create depth texture
     glGenTextures(1, &depth_texture);
     glBindTexture(GL_TEXTURE_2D, depth_texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, shadow_width, shadow_height, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    // GL_DEPTH_COMPONENT24 must be paired with GL_UNSIGNED_INT on GLES 3 / WebGL 2 (GL_FLOAT is
+    // only valid there for GL_DEPTH_COMPONENT32F); this pairing also works on desktop GL.
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, shadow_width, shadow_height, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -85,24 +87,26 @@ bool ShadowMap::init(int width, int height) {
 #endif
 
     // 2. Create depth FBO
+    GLint prev_fbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo); // iOS GLKView draws into a non-zero FBO
     glGenFramebuffers(1, &depth_fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, depth_fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth_texture, 0);
 
-#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(TARGET_OS_IPHONE)
-    glDrawBuffer(GL_NONE);
+    // Depth-only FBO: no colour buffers (glDrawBuffers/glReadBuffer exist on GL 3, GLES 3, WebGL 2).
+    const GLenum no_draw_buffer = GL_NONE;
+    glDrawBuffers(1, &no_draw_buffer);
     glReadBuffer(GL_NONE);
-#endif
 
     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
         LOGE("Shadow FBO creation incomplete! Status code: 0x%x", status);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prev_fbo));
         cleanUp();
         return false;
     }
 
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prev_fbo));
     glBindTexture(GL_TEXTURE_2D, 0);
 
     // 3. Compile depth-pass shader
@@ -136,7 +140,7 @@ bool ShadowMap::init(int width, int height) {
     return true;
 }
 
-void ShadowMap::beginDepthPass(
+bool ShadowMap::beginDepthPass(
     const glm::vec3& lightPos,
     const glm::vec3& targetPos,
     float orthoSize,
@@ -144,15 +148,20 @@ void ShadowMap::beginDepthPass(
     float farPlane)
 {
     updateLightSpaceMatrix(lightPos, targetPos, glm::vec3(0.0f, 1.0f, 0.0f), orthoSize, nearPlane, farPlane);
-    beginDepthPass();
+    return beginDepthPass();
 }
 
-void ShadowMap::beginDepthPass() {
-    if (!initialized) {
-        init(shadow_width, shadow_height);
+bool ShadowMap::beginDepthPass() {
+    // Runtime toggle: skip the shadow-map depth pass entirely when shadows are off.
+    if (!droidgfxsim::shadowsEnabled()) {
+        return false;
+    }
+    if (!initialized && !init(shadow_width, shadow_height)) {
+        return false;
     }
 
     glGetIntegerv(GL_VIEWPORT, prev_viewport);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
     glViewport(0, 0, shadow_width, shadow_height);
     glBindFramebuffer(GL_FRAMEBUFFER, depth_fbo);
     glClear(GL_DEPTH_BUFFER_BIT);
@@ -165,10 +174,11 @@ void ShadowMap::beginDepthPass() {
     if (light_space_matrix_location >= 0) {
         glUniformMatrix4fv(light_space_matrix_location, 1, GL_FALSE, glm::value_ptr(light_space_matrix));
     }
+    return true;
 }
 
 void ShadowMap::endDepthPass(int restore_viewport_w, int restore_viewport_h) {
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prev_fbo));
     glCullFace(GL_BACK); // Restore back-face culling for normal render pass
     glUseProgram(0);
 
@@ -196,3 +206,20 @@ void ShadowMap::setModelMatrix(const glm::mat4& model) {
         glUniformMatrix4fv(model_matrix_location, 1, GL_FALSE, glm::value_ptr(model));
     }
 }
+
+namespace droidgfxsim {
+namespace {
+bool g_shadows_enabled = true;
+}
+
+bool shadowsEnabled() {
+    return g_shadows_enabled;
+}
+
+void setShadowsEnabled(bool enabled) {
+    if (g_shadows_enabled != enabled) {
+        LOGI("Shadows %s", enabled ? "ENABLED" : "DISABLED");
+    }
+    g_shadows_enabled = enabled;
+}
+} // namespace droidgfxsim

@@ -19,6 +19,9 @@ public class GLAppJNIActivity extends Activity {
     @Override protected void onCreate(Bundle icicle) {
         super.onCreate(icicle);
         bundle = icicle;
+        // Opt-in automated walk-through of the scene presets and the shadows toggle, used by the
+        // emulator test job: adb shell am start ... --ef ci_autocycle 10
+        GLAppJNILib.setAutoCycle(getIntent().getFloatExtra("ci_autocycle", 0f));
         mView = new GLAppJNIView(getApplication());
         setContentView(mView);
     }

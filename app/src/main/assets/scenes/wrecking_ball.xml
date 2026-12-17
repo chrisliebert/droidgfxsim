@@ -1,4 +1,5 @@
 <?xml version="1.0" ?>
+<skybox dir="skybox"/>
 <!-- Suspended heavy pendulum smashing into structural targets -->
 <WavefrontFile filename="models.obj">
 	<!-- Static Arena Base & Containment -->

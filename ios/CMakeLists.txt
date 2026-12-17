@@ -110,10 +110,13 @@ if(EXISTS "${REPO_ROOT}/native/src/physics/terrain.cc")
     list(APPEND IOS_SOURCES "${REPO_ROOT}/native/src/physics/terrain.cc")
 endif()
 
-add_executable(DroidGfxSim MACOSX_BUNDLE ${IOS_SOURCES} ${ASSET_FILES})
+add_executable(DroidGfxSim MACOSX_BUNDLE ${IOS_SOURCES})
 
-# Group assets in Xcode resource navigator
-set_source_files_properties(${ASSET_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+# Copy the asset tree (with shaders/ and scenes/ subdirectories intact) into <App>.app/assets.
+# The shared AssetManager resolves "assets/<path>" relative to the bundle root.
+add_custom_command(TARGET DroidGfxSim POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${REPO_ROOT}/app/src/main/assets" "$<TARGET_BUNDLE_DIR:DroidGfxSim>/assets"
+    COMMENT "Copying assets into app bundle")
 
 set_target_properties(DroidGfxSim PROPERTIES
     MACOSX_BUNDLE TRUE
@@ -125,7 +128,9 @@ set_target_properties(DroidGfxSim PROPERTIES
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
     XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED "NO"
     XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED "NO"
-    RESOURCE "${ASSET_FILES}"
+    XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.droidgfxsim.app"
+    XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "15.0"
+    XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC "YES"
 )
 
 target_include_directories(DroidGfxSim PRIVATE
@@ -144,6 +149,7 @@ target_compile_definitions(DroidGfxSim PRIVATE
     IOS=1
     TARGET_OS_IPHONE=1
     GLM_ENABLE_EXPERIMENTAL=1
+    GLES_SILENCE_DEPRECATION=1
 )
 
 # Framework Dependencies
