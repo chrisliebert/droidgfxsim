@@ -415,25 +415,11 @@ IRenderer::RenderStats GL3SceneGraphRenderer::getRenderStats() const {
 
 namespace {
 
-// Unit cube, 36 vertices, positions only. Winding does not matter (face culling is off).
-const float kSkyboxCubeVertices[] = {
-	-1.f,  1.f, -1.f,  -1.f, -1.f, -1.f,   1.f, -1.f, -1.f,
-	 1.f, -1.f, -1.f,   1.f,  1.f, -1.f,  -1.f,  1.f, -1.f,
-
-	-1.f, -1.f,  1.f,  -1.f, -1.f, -1.f,  -1.f,  1.f, -1.f,
-	-1.f,  1.f, -1.f,  -1.f,  1.f,  1.f,  -1.f, -1.f,  1.f,
-
-	 1.f, -1.f, -1.f,   1.f, -1.f,  1.f,   1.f,  1.f,  1.f,
-	 1.f,  1.f,  1.f,   1.f,  1.f, -1.f,   1.f, -1.f, -1.f,
-
-	-1.f, -1.f,  1.f,  -1.f,  1.f,  1.f,   1.f,  1.f,  1.f,
-	 1.f,  1.f,  1.f,   1.f, -1.f,  1.f,  -1.f, -1.f,  1.f,
-
-	-1.f,  1.f, -1.f,   1.f,  1.f, -1.f,   1.f,  1.f,  1.f,
-	 1.f,  1.f,  1.f,  -1.f,  1.f,  1.f,  -1.f,  1.f, -1.f,
-
-	-1.f, -1.f, -1.f,  -1.f, -1.f,  1.f,   1.f, -1.f, -1.f,
-	 1.f, -1.f, -1.f,  -1.f, -1.f,  1.f,   1.f, -1.f,  1.f
+// One triangle covering the whole viewport in clip space (xy; z unused).
+const float kSkyboxTriangleVertices[] = {
+	-1.f, -1.f, 0.f,
+	 3.f, -1.f, 0.f,
+	-1.f,  3.f, 0.f,
 };
 
 const char* kSkyboxFaceNames[6] = { "px", "nx", "py", "ny", "pz", "nz" };
@@ -446,9 +432,8 @@ const char* kFallbackSkyboxVertexShader =
 	"uniform mat4 viewRot;\n"
 	"out vec3 texcoord;\n"
 	"void main() {\n"
-	"    texcoord = vPosition;\n"
-	"    vec4 pos = projection * viewRot * vec4(vPosition, 1.0);\n"
-	"    gl_Position = vec4(pos.xy, pos.w * 0.99999, pos.w);\n"
+	"    texcoord = (inverse(projection * viewRot) * vec4(vPosition.xy, 1.0, 1.0)).xyz;\n"
+	"    gl_Position = vec4(vPosition.xy, 0.99999, 1.0);\n"
 	"}\n";
 
 const char* kFallbackSkyboxFragmentShader =
@@ -493,7 +478,7 @@ void GL3SceneGraphRenderer::ensureSkyboxResources() {
 		glGenBuffers(1, &skybox_vbo);
 		glBindVertexArray(skybox_vao);
 		glBindBuffer(GL_ARRAY_BUFFER, skybox_vbo);
-		glBufferData(GL_ARRAY_BUFFER, sizeof(kSkyboxCubeVertices), kSkyboxCubeVertices, GL_STATIC_DRAW);
+		glBufferData(GL_ARRAY_BUFFER, sizeof(kSkyboxTriangleVertices), kSkyboxTriangleVertices, GL_STATIC_DRAW);
 		glEnableVertexAttribArray(0);
 		glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), BUFFER_OFFSET(0));
 		glBindVertexArray(0);
@@ -619,7 +604,7 @@ void GL3SceneGraphRenderer::drawSkybox(Camera* camera) {
 	}
 
 	glBindVertexArray(skybox_vao);
-	glDrawArrays(GL_TRIANGLES, 0, 36);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
 	glBindVertexArray(static_cast<GLuint>(prev_vao));
 
 	glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
