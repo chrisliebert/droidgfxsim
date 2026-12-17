@@ -1,0 +1,103 @@
+name: Mobile Simulator Tests (Android emulator + iOS Simulator)
+
+# Builds the app, runs it on an Android emulator and an iOS Simulator, walks through every
+# scene preset and the shadows toggle (opt-in autocycle, see native/include/application/preset_autocycle.h),
+# and uploads a screenshot per step plus logs.
+
+on:
+  push:
+    branches: [ skybox ]
+  workflow_dispatch:
+
+concurrency:
+  group: mobile-sim-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-emulator:
+    name: Android emulator (API 34, x86_64, SwiftShader GLES)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        run: |
+          yes | ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null
+          ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --install \
+            "platform-tools" "platforms;android-34" "build-tools;34.0.0" \
+            "cmake;3.22.1" "ndk;26.1.10909125"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/26.1.10909125" >> $GITHUB_ENV
+
+      - name: Assemble debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run on emulator (presets + shadows walk-through)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          force-avd-creation: true
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash tools/ci/android_autocycle.sh app/build/outputs/apk/debug/app-debug.apk ci-out/android
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-emulator-screenshots
+          path: ci-out/android
+          if-no-files-found: warn
+
+  ios-simulator:
+    name: iOS Simulator (arm64, OpenGL ES 3)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Toolchain info
+        run: |
+          xcodebuild -version
+          cmake --version
+          xcrun simctl list runtimes
+
+      - name: Build for iOS Simulator (arm64)
+        run: |
+          cmake -S ios -B build-ios-sim -G Xcode \
+            -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/ios.toolchain.cmake \
+            -DIOS_PLATFORM=SIMULATORARM64
+          cmake --build build-ios-sim --config Release --target DroidGfxSim -- \
+            -sdk iphonesimulator -quiet CODE_SIGNING_ALLOWED=NO
+          APP=$(find build-ios-sim -maxdepth 4 -path '*Release-iphonesimulator/DroidGfxSim.app' | head -1)
+          echo "SIM_APP=$APP" >> $GITHUB_ENV
+          ls "$APP/assets" "$APP/assets/skybox" "$APP/assets/shaders"
+
+      - name: Run on simulator (presets + shadows walk-through)
+        run: bash tools/ci/ios_autocycle.sh "$SIM_APP" ci-out/ios
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator-screenshots
+          path: ci-out/ios
+          if-no-files-found: warn

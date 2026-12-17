@@ -20,10 +20,13 @@
 #include "graphics/gl_code.h"
 #include "graphics/gl2_renderer.h"
 #include "graphics/gl3_renderer.h"
+#include "application/preset_autocycle.h"
 
 static Application* app = 0;
 static GL2SceneGraphRenderer* gl2 = 0;
 static GL3SceneGraphRenderer* gl3 = 0;
+static float autocycle_seconds = 0.0f;
+static droidgfxsim::PresetAutoCycle autocycle;
 
 extern "C" {
 
@@ -33,6 +36,7 @@ JNIEXPORT void JNICALL Java_com_android_glappjni_GLAppJNILib_render(JNIEnv *env,
 JNIEXPORT void JNICALL Java_com_android_glappjni_GLAppJNILib_resize(JNIEnv *env, jobject obj, jint width, jint height);
 JNIEXPORT void JNICALL Java_com_android_glappjni_GLAppJNILib_update(JNIEnv *env, jobject obj);
 JNIEXPORT void JNICALL Java_com_android_glappjni_GLAppJNILib_destroy(JNIEnv *env, jobject obj);
+JNIEXPORT void JNICALL Java_com_android_glappjni_GLAppJNILib_setAutoCycle(JNIEnv *env, jobject obj, jfloat seconds);
 
 };
 
@@ -80,6 +84,13 @@ JNIEXPORT void JNICALL Java_com_android_glappjni_GLAppJNILib_init(JNIEnv *env, j
 		LOGE("Unsupported OpenGL ES version");
 		exit(-2);
 	}
+	LOGI("GL_VERSION: %s", versionStr);
+	autocycle = droidgfxsim::PresetAutoCycle();
+	autocycle.start(autocycle_seconds);
+}
+
+JNIEXPORT void JNICALL Java_com_android_glappjni_GLAppJNILib_setAutoCycle(JNIEnv *env, jobject obj, jfloat seconds) {
+	autocycle_seconds = seconds;
 }
 
 JNIEXPORT void JNICALL Java_com_android_glappjni_GLAppJNILib_moveCamera(JNIEnv *env, jobject obj, jfloat x, jfloat y, jfloat z) {
@@ -93,6 +104,10 @@ JNIEXPORT void JNICALL Java_com_android_glappjni_GLAppJNILib_moveCamera(JNIEnv *
 
 JNIEXPORT void JNICALL Java_com_android_glappjni_GLAppJNILib_render(JNIEnv *env, jobject obj) {
     if(app) {
+        if (autocycle.active()) {
+            if (gl2) autocycle.tick(app, gl2);
+            else if (gl3) autocycle.tick(app, gl3);
+        }
         if (gl2) app->render(gl2);
         else if (gl3) app->render(gl3);
         else LOGE("No renderer present");

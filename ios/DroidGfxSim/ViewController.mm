@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "application/application.h"
+#include "application/preset_autocycle.h"
 #include "graphics/camera.h"
 #include "graphics/gl2_renderer.h"
 #include "graphics/gl3_renderer.h"
@@ -21,6 +22,7 @@
     CGPoint _lastPanLocation;
     GLint _lastWidth;
     GLint _lastHeight;
+    droidgfxsim::PresetAutoCycle _autocycle;
 }
 @end
 
@@ -63,6 +65,14 @@
     } else {
         NSLog(@"Creating OpenGL ES 2 renderer");
         _renderer = new GL2SceneGraphRenderer(_application->images);
+    }
+
+    // Opt-in automated walk-through of the scene presets and the shadows toggle, used by the
+    // simulator test job: xcrun simctl launch <dev> com.droidgfxsim.app -DGSAutoCycle 10
+    double autocycleSeconds = [[NSUserDefaults standardUserDefaults] doubleForKey:@"DGSAutoCycle"];
+    if (autocycleSeconds > 0.0) {
+        NSLog(@"DGSAutoCycle: %.1f s per step", autocycleSeconds);
+        _autocycle.start(autocycleSeconds);
     }
 
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
@@ -156,6 +166,7 @@
         _lastHeight = h;
         _application->resize(w, h);
     }
+    _autocycle.tick(_application, _renderer);
     glViewport(0, 0, w, h);
     _application->render(_renderer);
 }
