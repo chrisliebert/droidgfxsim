@@ -5,8 +5,8 @@
 set -u
 APP=$1
 OUT=${2:-ci-out/ios}
-STEP_SECONDS=${STEP_SECONDS:-10}
-SETTLE_SECONDS=${SETTLE_SECONDS:-4}
+STEP_SECONDS=${STEP_SECONDS:-30}  # simctl screenshots can take 20+ s on CI
+SETTLE_SECONDS=${SETTLE_SECONDS:-5}
 BUNDLE=com.droidgfxsim.app
 TOTAL_STEPS=8
 mkdir -p "$OUT"
@@ -46,6 +46,10 @@ for step in $(seq 0 $((TOTAL_STEPS - 1))); do
   [ "$label" = "shadows" ] && label="shadows-$(echo "$found" | sed -E 's/.*shadows=([01]).*/\1/')"
   xcrun simctl io "$DEV" screenshot "$OUT/step${name}-${label}.png"
   echo "$(date +%T) screenshot step${name}-${label}.png"
+  if grep -q "DGS_AUTOCYCLE step=$((step + 1)) action" "$OUT/app-stdout.txt"; then
+    echo "::warning::screenshot for step $step was taken after step $((step + 1)) began; raise STEP_SECONDS"
+    status=1
+  fi
 done
 
 sleep 2

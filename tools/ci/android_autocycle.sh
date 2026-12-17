@@ -44,6 +44,10 @@ for step in $(seq 0 $((TOTAL_STEPS - 1))); do
   [ "$label" = "preset" ] && label="preset-$(echo "$found" | sed -E 's/.*name=([^ ]+).*/\1/' | tr ' ' '_')"
   [ "$label" = "shadows" ] && label="shadows-$(echo "$found" | sed -E 's/.*shadows=([01]).*/\1/')"
   adb exec-out screencap -p > "$OUT/step${name}-${label}.png"
+  if grep -q "DGS_AUTOCYCLE step=$((step + 1)) action" "$OUT/logcat.txt"; then
+    echo "::warning::screenshot for step $step was taken after step $((step + 1)) began; raise STEP_SECONDS"
+    status=1
+  fi
 done
 
 sleep 2
