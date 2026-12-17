@@ -5,15 +5,23 @@
 #include "graphics/gl3_renderer.h"
 #include "graphics/shader_manager.h"
 #include "graphics/camera.h"
+#include "common/log.h"
 #include <memory>
 #include <string>
 
 #include <algorithm>
+#include <cmath>
 #include <glm/gtc/matrix_inverse.hpp>
 
 namespace {
 
 const glm::vec3 kLightWorld(22.0f, 44.0f, 28.0f);
+
+// Shadow map settings (cf. sdlgl3-wavefront config/renderer.cfg shadow.*). The light-space box is a
+// sphere of kShadowRadius around a point ahead of the camera, so nearby shadows stay sharp.
+constexpr int kShadowMapSize = 2048;
+constexpr float kShadowRadius = 40.0f;
+constexpr float kShadowZPadding = 60.0f;
 
 } // namespace
 
@@ -149,6 +157,68 @@ void GL3SceneGraphRenderer::walk_render(Node* node, const glm::mat4& parent_mode
 	}
 }
 
+void GL3SceneGraphRenderer::walk_depth(Node* node, const glm::mat4& parent_model) {
+	if (node == nullptr) return;
+	glm::mat4 current_model = parent_model;
+	if (node->type == NodeType::Geometry) {
+		auto vao_node = vaos.find(static_cast<GeometryNode*>(node));
+		if (vao_node != vaos.end()) {
+			shadow_map.setModelMatrix(current_model);
+			glBindVertexArray(vao_node->second);
+			glDrawElements(GL_TRIANGLES, (GLsizei)static_cast<GeometryNode*>(node)->index_data.size(),
+					GL_UNSIGNED_INT, BUFFER_OFFSET(0));
+		}
+	} else if (node->type == NodeType::Transform) {
+		current_model = parent_model * static_cast<TransformNode*>(node)->matrix;
+	}
+	for (Node* child : node->children) {
+		walk_depth(child, current_model);
+	}
+}
+
+bool GL3SceneGraphRenderer::renderShadowPass(Node* node, Camera* camera) {
+	if (shadow_map_failed) return false;
+	if (!shadow_map.isInitialized()) {
+		if (!shadow_map.init(kShadowMapSize, kShadowMapSize)) {
+			shadow_map_failed = true;
+			LOGE("Shadows: shadow map unavailable on this device; rendering without shadows");
+			return false;
+		}
+	}
+
+	// Fit an orthographic light box around a point ahead of the camera
+	// (as in sdlgl3-wavefront fitDirectionalShadowMatrix), snapped to whole shadow-map texels
+	// so the shadows do not shimmer as the camera moves.
+	const glm::mat4 inv_view = glm::inverse(camera->modelview_matrix);
+	const glm::vec3 cam_pos(inv_view[3]);
+	const glm::vec3 cam_fwd = -glm::normalize(glm::vec3(inv_view[2]));
+	const glm::vec3 light_dir = glm::normalize(kLightWorld);
+	const glm::vec3 light_up = std::abs(light_dir.y) > 0.99f ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+	glm::vec3 center = cam_pos + cam_fwd * (kShadowRadius * 0.6f);
+	const glm::mat4 light_rot = glm::lookAt(glm::vec3(0.0f), -light_dir, light_up);
+	glm::vec3 center_ls = glm::vec3(light_rot * glm::vec4(center, 1.0f));
+	const float texel = (2.0f * kShadowRadius) / static_cast<float>(kShadowMapSize);
+	center_ls.x = std::floor(center_ls.x / texel) * texel;
+	center_ls.y = std::floor(center_ls.y / texel) * texel;
+	center = glm::vec3(glm::inverse(light_rot) * glm::vec4(center_ls, 1.0f));
+	const float light_distance = kShadowRadius + kShadowZPadding;
+	shadow_map.updateLightSpaceMatrix(center + light_dir * light_distance, center, light_up,
+			kShadowRadius, 0.1f, 2.0f * light_distance);
+	light_space_matrix = shadow_map.getLightSpaceMatrix();
+
+	if (!shadow_map.beginDepthPass()) return false; // binds the depth FBO, viewport and depth program
+	// Both faces go into the map (open meshes and the one-sided terrain must cast too);
+	// polygon offset plus the slope bias in the main pass handle acne.
+	glDisable(GL_CULL_FACE);
+	glEnable(GL_POLYGON_OFFSET_FILL);
+	glPolygonOffset(1.5f, 3.0f);
+	walk_depth(node, glm::mat4(1.0f));
+	glDisable(GL_POLYGON_OFFSET_FILL);
+	glBindVertexArray(0);
+	shadow_map.endDepthPass(); // restores the previous FBO (non-zero on iOS) and viewport
+	return true;
+}
+
 GL3SceneGraphRenderer::GL3SceneGraphRenderer(std::map<std::string, Image*>& images) {
 	default_texture_id = 0;
 	matrix_uniform_location = -1;
@@ -189,6 +259,8 @@ GL3SceneGraphRenderer::GL3SceneGraphRenderer(std::map<std::string, Image*>& imag
 			"};\n"
 			"uniform mat4 matrix;\n"
 			"uniform mat3 normalMatrix;\n"
+			"uniform mat4 lightSpaceMatrix;\n"
+			"out highp vec4 fragPosLightSpace;\n"
 			"out highp vec3 fragPos;\n"
 			"out highp vec3 normal;\n"
 			"out highp vec3 worldPos;\n"
@@ -202,6 +274,7 @@ GL3SceneGraphRenderer::GL3SceneGraphRenderer(std::map<std::string, Image*>& imag
 			"	normal = normalMatrix * vNormal;\n"
 			"	worldNormal = mat3(matrix) * vNormal;\n"
 			"	texcoord = vTexCoord;\n"
+			"	fragPosLightSpace = lightSpaceMatrix * wp;\n"
 			"}\n";
 
 	const char* fragment_shader_src =
@@ -215,6 +288,34 @@ GL3SceneGraphRenderer::GL3SceneGraphRenderer(std::map<std::string, Image*>& imag
 			"uniform highp vec3 lightPos;\n"
 			"out vec4 color;\n"
 			"uniform sampler2D diffuseTexture;\n"
+			"in highp vec4 fragPosLightSpace;\n"
+			"uniform highp sampler2D shadowMap;\n"
+			"uniform int shadowsEnabled;\n"
+			"uniform highp vec3 lightDirWorld;\n"
+			"// 16-tap Poisson-disk PCF, from sdlgl3-wavefront shaders/shadow_mapping.frag\n"
+			"const highp vec2 poissonDisk[16] = vec2[](\n"
+			"	vec2(-0.94201624, -0.39906216), vec2( 0.94558609, -0.76890725),\n"
+			"	vec2(-0.09418410, -0.92938870), vec2( 0.34495938,  0.29387760),\n"
+			"	vec2(-0.91588581,  0.45771432), vec2(-0.81544232, -0.87912464),\n"
+			"	vec2(-0.38277543,  0.27676845), vec2( 0.97484398,  0.75648379),\n"
+			"	vec2( 0.44323325, -0.97511554), vec2( 0.53742981, -0.47373420),\n"
+			"	vec2(-0.26496911, -0.41893023), vec2( 0.79197514,  0.19090188),\n"
+			"	vec2(-0.24188840,  0.99706507), vec2(-0.81409955,  0.91437590),\n"
+			"	vec2( 0.19984126,  0.78641367), vec2( 0.14383161, -0.14100790));\n"
+			"highp float shadowCalculation(highp vec3 wNorm) {\n"
+			"	highp vec3 p = fragPosLightSpace.xyz / fragPosLightSpace.w;\n"
+			"	p = p * 0.5 + 0.5;\n"
+			"	// Outside the light box: unshadowed.\n"
+			"	if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z < 0.0 || p.z > 1.0) return 0.0;\n"
+			"	highp float bias = max(0.0015 * (1.0 - max(dot(wNorm, lightDirWorld), 0.0)), 0.00035);\n"
+			"	highp vec2 texelSize = 1.0 / vec2(textureSize(shadowMap, 0));\n"
+			"	highp float shadow = 0.0;\n"
+			"	for (int i = 0; i < 16; ++i) {\n"
+			"		highp float pcfDepth = texture(shadowMap, p.xy + poissonDisk[i] * texelSize * 2.0).r;\n"
+			"		shadow += (p.z - bias > pcfDepth) ? 1.0 : 0.0;\n"
+			"	}\n"
+			"	return shadow / 16.0;\n"
+			"}\n"
 			"highp float hash21(highp vec2 p) {\n"
 			"	p = fract(p * vec2(123.34, 456.21));\n"
 			"	p += dot(p, p + 45.32);\n"
@@ -250,7 +351,9 @@ GL3SceneGraphRenderer::GL3SceneGraphRenderer(std::map<std::string, Image*>& imag
 			"	float spec = pow(max(dot(norm, halfwayDir), 0.0), 32.0);\n"
 			"	vec3 specular = 0.18 * spec * lightColor;\n"
 			"\n"
-			"	vec3 result = hemiAmbient + diffuse + specular;\n"
+			"	// Shadowed fragments keep only the hemisphere ambient.\n"
+			"	float shadow = (shadowsEnabled != 0) ? shadowCalculation(wNorm) : 0.0;\n"
+			"	vec3 result = hemiAmbient + (1.0 - shadow) * (diffuse + specular);\n"
 			"	vec4 texColor = texture(diffuseTexture, texcoord);\n"
 			"\n"
 			"	// Multi-scale world-space micro-grain modulation faded over distance\n"
@@ -300,6 +403,10 @@ GL3SceneGraphRenderer::GL3SceneGraphRenderer(std::map<std::string, Image*>& imag
 		normal_matrix_uniform_location = glGetUniformLocation(shader_program, "normalMatrix");
 		light_pos_uniform_location = glGetUniformLocation(shader_program, "lightPos");
 		diffuse_texture_uniform_location = glGetUniformLocation(shader_program, "diffuseTexture");
+		light_space_uniform_location = glGetUniformLocation(shader_program, "lightSpaceMatrix");
+		shadow_map_uniform_location = glGetUniformLocation(shader_program, "shadowMap");
+		shadows_enabled_uniform_location = glGetUniformLocation(shader_program, "shadowsEnabled");
+		light_dir_world_uniform_location = glGetUniformLocation(shader_program, "lightDirWorld");
 	}
 }
 
@@ -360,8 +467,11 @@ void GL3SceneGraphRenderer::render(Node* node, Camera* camera) {
 	render_stats = {};
 	if (nullptr == node || nullptr == camera || shader_program == 0)
 		return;
-	glUseProgram(shader_program);
 	walk_init_buffers(node);
+	// Depth pass from the sun first (it binds its own FBO and restores ours). Skipped while the
+	// runtime toggle is off; the main pass then neither binds nor samples the shadow map.
+	const bool shadow_ready = droidgfxsim::shadowsEnabled() && renderShadowPass(node, camera);
+	glUseProgram(shader_program);
 	glClearColor(0.55f, 0.68f, 0.82f, 1.0f);
 	glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
 	glEnable(GL_DEPTH_TEST);
@@ -387,6 +497,21 @@ void GL3SceneGraphRenderer::render(Node* node, Camera* camera) {
 		glUniform3fv(light_pos_uniform_location, 1, glm::value_ptr(light_view));
 	}
 
+	if (shadows_enabled_uniform_location >= 0) {
+		glUniform1i(shadows_enabled_uniform_location, shadow_ready ? 1 : 0);
+	}
+	if (light_space_uniform_location >= 0) {
+		glUniformMatrix4fv(light_space_uniform_location, 1, GL_FALSE, glm::value_ptr(light_space_matrix));
+	}
+	if (light_dir_world_uniform_location >= 0) {
+		glUniform3fv(light_dir_world_uniform_location, 1, glm::value_ptr(glm::normalize(kLightWorld)));
+	}
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, shadow_ready ? shadow_map.getDepthTexture() : default_texture_id);
+	if (shadow_map_uniform_location >= 0) {
+		glUniform1i(shadow_map_uniform_location, 1);
+	}
+
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, default_texture_id);
 	if (diffuse_texture_uniform_location >= 0) {
@@ -398,6 +523,9 @@ void GL3SceneGraphRenderer::render(Node* node, Camera* camera) {
 	// Skybox after the opaque geometry, at the far plane (LEQUAL, no depth writes).
 	drawSkybox(camera);
 
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glActiveTexture(GL_TEXTURE0);
 	glBindVertexArray(0);
 	glBindTexture(GL_TEXTURE_2D, 0);
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
