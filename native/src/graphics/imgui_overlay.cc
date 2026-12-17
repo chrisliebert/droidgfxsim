@@ -43,7 +43,10 @@ ImGuiOverlay::~ImGuiOverlay() {
 namespace {
 ImGuiStyle g_base_style;     // desktop-sized style captured by applyGlassTheme()
 float g_style_scale = 1.0f;  // scale currently applied on top of g_base_style
+bool g_style_compact = false; // whether the phone (touch-sized) tweaks are applied
 constexpr float kCompactWidthPx = 640.0f;
+constexpr float kDesktopLayoutW = 1180.0f; // telemetry (575) + cascade (540) windows + margins
+constexpr float kDesktopLayoutH = 800.0f;  // telemetry window max height (760) + margins
 }
 #endif
 
@@ -276,13 +279,24 @@ void ImGuiOverlay::beginFrame() {
     {
         ImGuiIO& io = ImGui::GetIO();
         const float width_px = io.DisplaySize.x;
+        const float height_px = io.DisplaySize.y;
         compact_layout = width_px > 0.0f && width_px < kCompactWidthPx;
-        const float target = compact_layout ? std::min(0.9f, std::max(0.5f, width_px / 700.0f)) : 1.0f;
-        if (std::abs(target - g_style_scale) > 0.01f) {
+        // Desktop: the full-size HUD (telemetry window on the left, cascade/particle windows on the right) needs
+        // about kDesktopLayoutW x kDesktopLayoutH pixels. Shrink it on smaller canvases so the windows stay inside.
+        float target = 1.0f;
+        if (compact_layout) {
+            target = std::min(0.9f, std::max(0.5f, width_px / 700.0f));
+        } else if (width_px > 0.0f && height_px > 0.0f) {
+            target = std::min(1.0f, std::min(width_px / kDesktopLayoutW, height_px / kDesktopLayoutH));
+            target = std::max(0.55f, std::round(target * 20.0f) / 20.0f); // 5% steps: no restyle every resize pixel
+        }
+        if (std::abs(target - g_style_scale) > 0.01f || compact_layout != g_style_compact) {
             ImGuiStyle& style = ImGui::GetStyle();
             style = g_base_style;
             if (target < 0.999f) {
                 style.ScaleAllSizes(target);
+            }
+            if (compact_layout) {
                 // Keep controls finger-sized even though the font shrank.
                 style.FramePadding = ImVec2(8.0f, 7.0f);
                 style.ItemSpacing = ImVec2(8.0f, 8.0f);
@@ -292,6 +306,7 @@ void ImGuiOverlay::beginFrame() {
                 style.TouchExtraPadding = ImVec2(6.0f, 6.0f);
             }
             g_style_scale = target;
+            g_style_compact = compact_layout;
         }
         ui_scale = g_style_scale;
         io.FontGlobalScale = ui_scale;
@@ -346,9 +361,13 @@ void ImGuiOverlay::renderHUD(const TelemetryData& data) {
         ImGui::SetNextWindowSizeConstraints(ImVec2(w, 0.0f), ImVec2(w, std::max(120.0f, layout_io.DisplaySize.y - 16.0f)));
         ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
     } else {
+        // Sizes scale with ui_scale and the height is capped to the canvas, so the window never spills out of it
+        // (its content scrolls instead).
+        const ImGuiIO& layout_io = ImGui::GetIO();
+        const float max_h = std::max(120.0f, std::min(760.0f * ui_scale, layout_io.DisplaySize.y - 24.0f));
         ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize(ImVec2(575.0f, 0.0f), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSizeConstraints(ImVec2(565.0f, 0.0f), ImVec2(620.0f, 760.0f));
+        ImGui::SetNextWindowSize(ImVec2(575.0f * ui_scale, 0.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(565.0f * ui_scale, 0.0f), ImVec2(620.0f * ui_scale, max_h));
     }
     ImGui::SetNextWindowBgAlpha(0.36f);
 

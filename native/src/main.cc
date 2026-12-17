@@ -514,8 +514,10 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 		ImGui::SetNextWindowSizeConstraints(ImVec2(w, 0.0f), ImVec2(w, max_cascade_height));
 		ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
 	} else {
+		// Desktop: sizes follow ui_scale (shrunk on small canvases) and heights are capped to the canvas.
+		max_cascade_height = std::max(120.0f, std::min(460.0f * ui_scale, io.DisplaySize.y - 24.0f));
 		ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, 12.0f), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
-		ImGui::SetNextWindowSizeConstraints(ImVec2(430.0f, 0.0f), ImVec2(540.0f, max_cascade_height));
+		ImGui::SetNextWindowSizeConstraints(ImVec2(430.0f * ui_scale, 0.0f), ImVec2(540.0f * ui_scale, max_cascade_height));
 	}
 	float cascade_bottom = 12.0f;
 	if (ImGui::Begin("Cascade Simulation", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -598,7 +600,8 @@ static void renderImGuiWidgets(double frame_time, const IRenderer* renderer, boo
 		ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
 	} else {
 		ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, particle_top_y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
-		ImGui::SetNextWindowSizeConstraints(ImVec2(410.0f, 0.0f), ImVec2(540.0f, 340.0f));
+		ImGui::SetNextWindowSizeConstraints(ImVec2(410.0f * ui_scale, 0.0f),
+			ImVec2(540.0f * ui_scale, std::max(80.0f, std::min(340.0f * ui_scale, io.DisplaySize.y - particle_top_y - 12.0f))));
 	}
 	if (ImGui::Begin("Particle FX & Telemetry", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
 		ImGui::Text("Particles: %zu / %zu", particle_system.getActiveCount(), particle_system.getMaxCapacity());
