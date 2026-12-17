@@ -185,6 +185,14 @@
         font-family: monospace;
       }
 
+      /* ---- Desktop: the 3D view fills the window between the header and the footer ----
+         (it used to be capped at 1024 px wide / 16:9, a small rectangle on large monitors). */
+      html, body { height: 100%; }
+      body { height: 100vh; height: 100dvh; min-height: 0; }
+      header, footer { max-width: none; }
+      main { max-width: none; min-height: 0; padding: 12px; }
+      .viewport-container { max-width: none; height: 100%; aspect-ratio: auto; min-height: 240px; }
+
       /* ---- Mobile / small screens ---- */
       header { flex-wrap: wrap; gap: 8px; }
       footer { flex-wrap: wrap; gap: 8px; }
@@ -470,7 +478,7 @@
         var c = canvasElement;
         out.push('DroidGfxSim web diagnostics (' + new Date().toISOString() + ')');
         out.push('UA: ' + navigator.userAgent);
-        out.push('DPR: ' + (window.devicePixelRatio || 1) + '  screen: ' + screen.width + 'x' + screen.height +
+        out.push('DPR: ' + (window.devicePixelRatio || 1) + ' (render ' + renderPixelRatio() + (diag.softwareGL ? ', software GL' : '') + ')  screen: ' + screen.width + 'x' + screen.height +
                  '  viewport: ' + window.innerWidth + 'x' + window.innerHeight);
         out.push('canvas: ' + c.width + 'x' + c.height + ' (css ' + c.clientWidth + 'x' + c.clientHeight + ')');
         out.push('WebGL2 API present: ' + (typeof window.WebGL2RenderingContext !== 'undefined'));
@@ -597,7 +605,10 @@
           var r = orig.apply(this, args);
           diag.draws++;
           if (diag.draws === 20 || diag.draws === 1500) { samplePixels(this, 'draw#' + diag.draws); }
-          if (diag.draws <= 400 || diag.draws % 600 === 0) { recordError(this, 'draw'); }
+          // gl.getError() is a synchronous round trip to the GPU process (it waits for every queued command),
+          // so check every draw only during startup and then at most once every 10 s.
+          if (diag.draws <= 400) { recordError(this, 'draw'); }
+          else { var now = performance.now(); if (now - (diag.lastErrCheck || 0) > 10000) { diag.lastErrCheck = now; recordError(this, 'draw'); } }
           return r;
         }
         [window.WebGL2RenderingContext, window.WebGLRenderingContext].forEach(function(C) {
@@ -630,6 +641,40 @@
           });
         });
 
+        // ImGui's OpenGL3 backend backs up GL state with glGetIntegerv every frame. Chrome does not cache
+        // GL_SCISSOR_BOX or the blend factors/equations on the client, so the first of those reads each frame
+        // blocked until the GPU process had finished the whole frame (shadow pass + scene). Track those values
+        // on the JS side instead: read once from GL, then update them from the setter calls.
+        (function installStateCache() {
+          var C = window.WebGL2RenderingContext;
+          if (!C) return;
+          var P = C.prototype, G = C;
+          var cached = {};
+          cached[G.SCISSOR_BOX] = 1; cached[G.BLEND_SRC_RGB] = 1; cached[G.BLEND_DST_RGB] = 1;
+          cached[G.BLEND_SRC_ALPHA] = 1; cached[G.BLEND_DST_ALPHA] = 1;
+          cached[G.BLEND_EQUATION_RGB] = 1; cached[G.BLEND_EQUATION_ALPHA] = 1;
+          function st(gl) {
+            if (!gl.__droidState) {
+              var s = gl.__droidState = {};
+              for (var k in cached) { var v = origGetParameter.call(gl, +k); s[k] = (v && v.length !== undefined) ? Array.prototype.slice.call(v) : v; }
+            }
+            return gl.__droidState;
+          }
+          var origGetParameter = P.getParameter;
+          P.getParameter = function(pname) {
+            if (cached[pname]) {
+              var v = st(this)[pname];
+              return pname === G.SCISSOR_BOX ? new Int32Array(v) : v;
+            }
+            return origGetParameter.call(this, pname);
+          };
+          wrap(P, 'scissor', function(orig, a) { var s = st(this); s[G.SCISSOR_BOX] = [a[0] | 0, a[1] | 0, a[2] | 0, a[3] | 0]; return orig.apply(this, a); });
+          wrap(P, 'blendFunc', function(orig, a) { var s = st(this); s[G.BLEND_SRC_RGB] = s[G.BLEND_SRC_ALPHA] = a[0]; s[G.BLEND_DST_RGB] = s[G.BLEND_DST_ALPHA] = a[1]; return orig.apply(this, a); });
+          wrap(P, 'blendFuncSeparate', function(orig, a) { var s = st(this); s[G.BLEND_SRC_RGB] = a[0]; s[G.BLEND_DST_RGB] = a[1]; s[G.BLEND_SRC_ALPHA] = a[2]; s[G.BLEND_DST_ALPHA] = a[3]; return orig.apply(this, a); });
+          wrap(P, 'blendEquation', function(orig, a) { var s = st(this); s[G.BLEND_EQUATION_RGB] = s[G.BLEND_EQUATION_ALPHA] = a[0]; return orig.apply(this, a); });
+          wrap(P, 'blendEquationSeparate', function(orig, a) { var s = st(this); s[G.BLEND_EQUATION_RGB] = a[0]; s[G.BLEND_EQUATION_ALPHA] = a[1]; return orig.apply(this, a); });
+        })();
+
         var origGetContext = HTMLCanvasElement.prototype.getContext;
         HTMLCanvasElement.prototype.getContext = function(type) {
           var ctx = origGetContext.apply(this, arguments);
@@ -645,6 +690,16 @@
                   ' | maxTex ' + ctx.getParameter(ctx.MAX_TEXTURE_SIZE) +
                   ' | aa=' + attrs.antialias + ' alpha=' + attrs.alpha + ' depth=' + attrs.depth;
                 dlog('GL', diag.ctxInfo);
+                diag.renderer = String(dbg ? ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : ctx.getParameter(ctx.RENDERER));
+                diag.softwareGL = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(diag.renderer);
+                if (diag.softwareGL) {
+                  dlog('WARN', 'WebGL is software-rendered (' + diag.renderer + '); capping the render resolution');
+                  setTimeout(function() {
+                    var m = /swiftshader|llvmpipe|softpipe/i.exec(diag.renderer);
+                    showToast('WebGL is running without the GPU (' + (m ? m[0] : 'software renderer') +
+                      '). Turn on graphics acceleration in the browser settings for full speed');
+                  }, 4000);
+                }
               } catch (e) { dlog('GL', 'context info failed: ' + e); }
             }
           }
@@ -789,14 +844,30 @@
       //
       // The drawing buffer itself is CSS size x devicePixelRatio (capped at 2, see preRun): Emscripten's GLFW
       // (GLFW_SCALE_TO_MONITOR) scales only the framebuffer and pins the canvas CSS size, so measure the container.
+      // Drawing-buffer pixels per CSS pixel: devicePixelRatio capped at 2. When the browser renders WebGL in
+      // software (SwiftShader etc., e.g. hardware acceleration off) every pixel costs CPU time, so then keep the
+      // drawing buffer near 1280x720 however large the window is (add ?scale=native to the URL to opt out).
+      function renderPixelRatio() {
+        var r = Math.min(2, window.devicePixelRatio || 1);
+        if (diag.softwareGL && !/[?&]scale=native/.test(location.search)) {
+          var area = Math.max(1, viewportElement.clientWidth * viewportElement.clientHeight);
+          r = Math.min(r, Math.max(0.5, Math.sqrt((1024 * 576) / area)));
+          r = Math.round(r * 20) / 20;
+        }
+        return r;
+      }
       var lastCanvasCss = '';
       function syncCanvasSize() {
         if (!diag.firstDraw || typeof Module.setCanvasSize !== 'function') return;
         var w = viewportElement.clientWidth, h = viewportElement.clientHeight;
         if (w < 2 || h < 2) return;
-        var key = w + 'x' + h + '@' + (window.devicePixelRatio || 1);
+        var ratio = renderPixelRatio();
+        var key = w + 'x' + h + '@' + ratio;
         if (key === lastCanvasCss) return;
         try {
+          if (typeof GLFW !== 'undefined' && GLFW.onWindowContentScaleChanged && GLFW.scale !== ratio) {
+            GLFW.onWindowContentScaleChanged(ratio);
+          }
           Module.setCanvasSize(w, h);
           // GLFW can override the size (in native fullscreen it uses screen.*); then retry on the next event.
           lastCanvasCss = (canvasElement.clientWidth === w && canvasElement.clientHeight === h) ? key : '';
@@ -856,7 +927,7 @@
         preRun: [function() {
           // Render at devicePixelRatio but cap it at 2: crisp on phones without 9x the pixels on 3x screens.
           if (typeof GLFW !== 'undefined' && GLFW.getDevicePixelRatio) {
-            GLFW.getDevicePixelRatio = function() { return Math.min(2, window.devicePixelRatio || 1); };
+            GLFW.getDevicePixelRatio = renderPixelRatio;
           }
         }],
         onRuntimeInitialized: function() {
