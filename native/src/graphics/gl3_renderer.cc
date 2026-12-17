@@ -448,7 +448,7 @@ const char* kFallbackSkyboxVertexShader =
 	"void main() {\n"
 	"    texcoord = vPosition;\n"
 	"    vec4 pos = projection * viewRot * vec4(vPosition, 1.0);\n"
-	"    gl_Position = pos.xyww;\n"
+	"    gl_Position = vec4(pos.xy, pos.w * 0.99999, pos.w);\n"
 	"}\n";
 
 const char* kFallbackSkyboxFragmentShader =
@@ -613,7 +613,6 @@ void GL3SceneGraphRenderer::drawSkybox(Camera* camera) {
 		glUniformMatrix4fv(skybox_viewrot_loc, 1, GL_FALSE, glm::value_ptr(view_rot));
 	}
 	glActiveTexture(GL_TEXTURE0);
-	glBindTexture(GL_TEXTURE_CUBE_MAP, skybox_texture);
 	glBindTexture(GL_TEXTURE_CUBE_MAP, skybox_texture);
 	if (skybox_sampler_loc >= 0) {
 		glUniform1i(skybox_sampler_loc, 0);
